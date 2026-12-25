@@ -1,0 +1,506 @@
+/**
+ * Tab 2: Stock War Room (台股戰情)
+ * 4 clean sub-tabs preserving 100% of stock-v7:
+ *  1. holdings  — Multi-stock inline table (PC) & zero-scroll cards (Mobile), smart alloc, simulate tick
+ *  2. defense   — Single-stock swing defense (standard/highvol 3-tranche + 3-path re-entry discipline)
+ *  3. spiderweb — Grid strategy workbench (tick ladder, friction, guardrails, 1-click fixes)
+ *  4. brokers   — Five Brokers Order Translator + Six-Scenario Stress Test
+ */
+
+window.ViewsStocks = (function () {
+  function esc(s) {
+    return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+  function fmtNT(n) {
+    return 'NT$' + Math.round(Number(n) || 0).toLocaleString();
+  }
+  function fmtSign(n) {
+    const v = Math.round(Number(n) || 0);
+    return (v >= 0 ? '+' : '-') + Math.abs(v).toLocaleString();
+  }
+
+  function renderSubTabs(active) {
+    const tabs = [
+      { id: 'holdings', label: '📊 持股總控' },
+      { id: 'defense', label: '🛡️ 防禦減碼' },
+      { id: 'spiderweb', label: '🕸️ 蛛網策略' },
+      { id: 'brokers', label: '🏦 券商與壓測' },
+    ];
+    return `<div class="subtabs-wrap">
+      <div class="subtabs">
+        ${tabs.map(t => `<button class="subtab-btn ${active === t.id ? 'active' : ''}" data-subtab-group="stocks" data-subtab="${t.id}">${t.label}</button>`).join('')}
+      </div>
+      <div class="btn-row">
+        <button class="btn btn-sm btn-primary" data-action="open-stock-modal" data-stock-id="">＋ 新增持股 / 查價</button>
+        <button class="btn btn-sm" data-action="simulate-tick">⚡ 模擬盤中</button>
+      </div>
+    </div>`;
+  }
+
+  function renderStockSelector(state, selected) {
+    return `<div class="selector-bar">
+      <select data-bind="select-stock" aria-label="選擇持股標的">
+        ${state.stocks.map(s => `<option value="${esc(s.id)}" ${s.id === selected.id ? 'selected' : ''}>${esc(s.code)} ${esc(s.name)}（現價 ${window.Engines.fmtPrice(s.price, s.type)}）</option>`).join('')}
+      </select>
+      <button class="btn btn-sm btn-soft" data-action="smart-alloc" data-stock-id="${esc(selected.id)}">✨ 一鍵智慧配置</button>
+      <button class="btn btn-sm" data-action="open-stock-modal" data-stock-id="${esc(selected.id)}">✏️ 編輯</button>
+    </div>`;
+  }
+
+  // =========================================================================
+  // SUB-TAB 1: HOLDINGS
+  // =========================================================================
+  function renderHoldings(state, portSum) {
+    const E = window.Engines;
+    const totalPct = v => (portSum.totalVal > 0 ? ((v / portSum.totalVal) * 100).toFixed(1) : '0.0');
+
+    const kpis = `<div class="kpi-grid cols-5">
+      <div class="kpi-card">
+        <div class="kpi-lbl">總淨值 (持股+現金池)</div>
+        <div class="kpi-val tnum">${fmtNT(portSum.totalEquity)}</div>
+        <div class="kpi-sub tnum ${portSum.totalPnl >= 0 ? 'text-up' : 'text-down'}">未實現 ${fmtSign(portSum.totalPnl)} (${portSum.totalRoiPct >= 0 ? '+' : ''}${portSum.totalRoiPct.toFixed(2)}%)</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">核心艙 (Core)</div>
+        <div class="kpi-val tnum" style="color:var(--tier-core)">${fmtNT(portSum.coreVal)}</div>
+        <div class="kpi-sub">佔持股 ${totalPct(portSum.coreVal)}%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">防禦艙 (Defense)</div>
+        <div class="kpi-val tnum" style="color:var(--tier-def)">${fmtNT(portSum.defVal)}</div>
+        <div class="kpi-sub">佔持股 ${totalPct(portSum.defVal)}%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">蛛網艙 (Grid)</div>
+        <div class="kpi-val tnum" style="color:var(--tier-grid)">${fmtNT(portSum.gridVal)}</div>
+        <div class="kpi-sub">佔持股 ${totalPct(portSum.gridVal)}%</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-lbl">風險訊號燈 (${state.stocks.length}/25)</div>
+        <div class="kpi-val tnum">🔴${portSum.defenseAlerts} 🟡${portSum.ma20Alerts} 🟣${portSum.gridBreakAlerts}</div>
+        <div class="kpi-sub">現金池 ${fmtNT(portSum.ledger.totalCashPool)}</div>
+      </div>
+    </div>`;
+
+    const desktopTable = `<div class="card desktop-only">
+      <div class="card-head">
+        <div>
+          <h2 class="card-title">📊 多檔持股戰情總表（紅漲綠跌・可直接改價試算）</h2>
+          <div class="card-sub">點擊代號進入防禦減碼，高亮框線欄位支援即時修改並自動重算 H' 與訊號</div>
+        </div>
+        <span class="badge">${esc(state.syncConfig.lastSyncSource || '已載入')}</span>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>標的 / 市值</th>
+              <th class="r">股數</th>
+              <th class="r">現價</th>
+              <th class="r">均價 / 損益</th>
+              <th class="r">高點 H / 分割</th>
+              <th class="r">配息 D</th>
+              <th class="r">還原 H' / 回檔</th>
+              <th class="r">三層%</th>
+              <th>訊號</th>
+              <th>操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${state.stocks.map(s => {
+              const u = E.calcUnrealized(s);
+              const hAdj = E.calcAdjustedHigh(s);
+              const dd = E.getDrawdownPct(s);
+              const sig = E.getStockSignal(s);
+              const priceCls = s.price >= (s.ma20 || s.price) ? 'text-up' : 'text-down';
+              return `<tr>
+                <td>
+                  <div style="cursor:pointer" data-jump-stock="${esc(s.id)}" data-jump-sub="defense">
+                    <strong>${esc(s.code)}</strong> ${esc(s.name)}
+                    <span class="badge">${esc(s.type)}</span>
+                    ${s.splitRatio !== 1 ? `<span class="badge badge-warn">÷${s.splitRatio}</span>` : ''}
+                  </div>
+                  <div class="text-muted tnum" style="font-size:0.74rem;">${fmtNT(u.marketValue)} · ${esc(s.market)}</div>
+                </td>
+                <td class="r tnum">${s.shares.toLocaleString()}</td>
+                <td class="r" style="min-width:86px;">
+                  <input type="number" step="0.05" class="editable cell-input ${priceCls}" style="font-weight:800;" value="${s.price}" data-stock-inline="${esc(s.id)}" data-field="price" />
+                </td>
+                <td class="r" style="min-width:116px;">
+                  <input type="number" step="0.05" class="editable cell-input" value="${s.avgCost}" data-stock-inline="${esc(s.id)}" data-field="avgCost" />
+                  <div class="tnum ${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-size:0.72rem;font-weight:700;">${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</div>
+                </td>
+                <td class="r" style="min-width:148px;">
+                  <div style="display:flex;gap:4px;">
+                    <input type="number" step="0.05" class="editable cell-input" style="min-width:80px;" value="${s.refHigh}" title="區間高點 H" data-stock-inline="${esc(s.id)}" data-field="refHigh" />
+                    <input type="number" step="0.5" class="editable cell-input" style="width:54px;flex-shrink:0;" value="${s.splitRatio}" title="分割倍數" data-stock-inline="${esc(s.id)}" data-field="splitRatio" />
+                  </div>
+                </td>
+                <td class="r" style="width:82px;">
+                  <input type="number" step="0.001" class="editable cell-input" value="${s.div}" data-stock-inline="${esc(s.id)}" data-field="div" />
+                </td>
+                <td class="r tnum">
+                  <div style="font-weight:800;">${E.fmtPrice(hAdj, s.type)}</div>
+                  <div class="${dd < 0 ? 'text-down' : 'text-up'}" style="font-size:0.74rem;font-weight:700;">${dd >= 0 ? '+' : ''}${dd.toFixed(1)}%</div>
+                </td>
+                <td class="r tnum" style="white-space:nowrap;">${s.corePct}/${s.defPct}/${s.gridPct}</td>
+                <td><span class="badge ${sig.badgeClass}">${esc(sig.label)}</span></td>
+                <td>
+                  <div class="btn-row" style="flex-wrap:nowrap;gap:4px;">
+                    <button class="btn btn-sm" title="一鍵智慧配置" data-action="smart-alloc" data-stock-id="${esc(s.id)}">✨</button>
+                    <button class="btn btn-sm" title="蛛網工作台" data-jump-stock="${esc(s.id)}" data-jump-sub="spiderweb">🕸️</button>
+                    <button class="btn btn-sm" title="編輯持股" data-action="open-stock-modal" data-stock-id="${esc(s.id)}">✏️</button>
+                  </div>
+                </td>
+              </tr>`;
+            }).join('')}
+          </tbody>
+        </table>
+      </div>
+    </div>`;
+
+    const mobileCards = `<div class="mobile-only m-list">
+      ${state.stocks.map(s => {
+        const u = E.calcUnrealized(s);
+        const hAdj = E.calcAdjustedHigh(s);
+        const dd = E.getDrawdownPct(s);
+        const sig = E.getStockSignal(s);
+        const priceCls = s.price >= (s.ma20 || s.price) ? 'text-up' : 'text-down';
+        return `<div class="m-card">
+          <div class="m-card-head">
+            <div>
+              <div class="m-card-title">
+                <span>${esc(s.code)} ${esc(s.name)}</span>
+                <span class="badge">${esc(s.market)}</span>
+                ${s.splitRatio !== 1 ? `<span class="badge badge-warn">÷${s.splitRatio}</span>` : ''}
+              </div>
+              <div class="m-card-sub tnum">${s.shares.toLocaleString()}股 · 市值 ${fmtNT(u.marketValue)} · 分艙 ${s.corePct}/${s.defPct}/${s.gridPct}%</div>
+            </div>
+            <span class="badge ${sig.badgeClass}">${esc(sig.label)}</span>
+          </div>
+          <div class="m-kv-grid cols-4">
+            <div><div class="m-kv-lbl">現價</div><div class="m-kv-val ${priceCls}">${E.fmtPrice(s.price, s.type)}</div></div>
+            <div><div class="m-kv-lbl">均價</div><div class="m-kv-val">${E.fmtPrice(s.avgCost, s.type)}</div></div>
+            <div><div class="m-kv-lbl">還原 H'</div><div class="m-kv-val">${E.fmtPrice(hAdj, s.type)}</div></div>
+            <div><div class="m-kv-lbl">回檔%</div><div class="m-kv-val ${dd < 0 ? 'text-down' : 'text-up'}">${dd >= 0 ? '+' : ''}${dd.toFixed(1)}%</div></div>
+          </div>
+          <div style="display:flex;justify-content:space-between;font-size:0.78rem;margin-bottom:10px;padding:0 2px;">
+            <span class="text-muted">20MA ${E.fmtPrice(s.ma20, s.type)} · 配息 ${s.div}</span>
+            <span class="tnum ${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-weight:800;">損益 ${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</span>
+          </div>
+          <div class="m-actions">
+            <button class="btn btn-sm" data-jump-stock="${esc(s.id)}" data-jump-sub="defense">🛡️ 防禦</button>
+            <button class="btn btn-sm" data-jump-stock="${esc(s.id)}" data-jump-sub="spiderweb">🕸️ 蛛網</button>
+            <button class="btn btn-sm btn-soft" data-action="smart-alloc" data-stock-id="${esc(s.id)}">✨ 智慧</button>
+            <button class="btn btn-sm" data-action="open-stock-modal" data-stock-id="${esc(s.id)}">✏️ 設定</button>
+          </div>
+        </div>`;
+      }).join('')}
+    </div>`;
+
+    return kpis + desktopTable + mobileCards;
+  }
+
+  // =========================================================================
+  // SUB-TAB 2: SWING DEFENSE
+  // =========================================================================
+  function renderDefense(state, stock) {
+    const E = window.Engines;
+    const hAdj = E.calcAdjustedHigh(stock);
+    const dd = E.getDrawdownPct(stock);
+    const u = E.calcUnrealized(stock);
+    const tiers = E.getTierShares(stock);
+    const tranches = E.getDefenseTranches(stock);
+    const reentry = E.getReentryPaths(stock);
+    const sig = E.getStockSignal(stock);
+    const tick = E.getTwTickSize(stock.price, stock.type);
+
+    return `
+      ${renderStockSelector(state, stock)}
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">${esc(stock.code)} ${esc(stock.name)} <span class="badge ${sig.badgeClass}">${esc(sig.label)}</span></h2>
+            <div class="card-sub tnum">H' = ${stock.refHigh} ÷ ${stock.splitRatio} − ${stock.div} = <strong>${E.fmtPrice(hAdj, stock.type)}</strong>（跳動檔位 ${tick}｜回檔 ${dd.toFixed(2)}%）</div>
+          </div>
+          <div class="subtabs" style="box-shadow:none;">
+            <button class="subtab-btn ${stock.defenseModel === 'standard' ? 'active' : ''}" data-action="set-def-model" data-stock-id="${esc(stock.id)}" data-model="standard">標準 (-4/-7/-10%)</button>
+            <button class="subtab-btn ${stock.defenseModel === 'highvol' ? 'active' : ''}" data-action="set-def-model" data-stock-id="${esc(stock.id)}" data-model="highvol">高波動 (-6/-10/-15%)</button>
+          </div>
+        </div>
+
+        <div class="m-kv-grid cols-4" style="margin-bottom:12px;">
+          <div><div class="m-kv-lbl">現價 / 20MA</div><div class="m-kv-val ${stock.price >= stock.ma20 ? 'text-up' : 'text-down'}">${E.fmtPrice(stock.price, stock.type)} / ${E.fmtPrice(stock.ma20, stock.type)}</div></div>
+          <div><div class="m-kv-lbl">平均成本</div><div class="m-kv-val">${E.fmtPrice(stock.avgCost, stock.type)}</div></div>
+          <div><div class="m-kv-lbl">持有市值</div><div class="m-kv-val">${fmtNT(u.marketValue)}</div></div>
+          <div><div class="m-kv-lbl">未實現損益</div><div class="m-kv-val ${u.pnl >= 0 ? 'text-up' : 'text-down'}">${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</div></div>
+        </div>
+
+        <div class="grid-3">
+          <div class="kpi-card">
+            <div class="kpi-lbl">核心長抱艙 (${stock.corePct}%)</div>
+            <div class="kpi-val tnum" style="color:var(--tier-core)">${tiers.core.toLocaleString()} 股</div>
+            <div class="kpi-sub">${fmtNT(tiers.core * stock.price)}｜不動如山參與長線複利</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">波段防禦艙 (${stock.defPct}%)</div>
+            <div class="kpi-val tnum" style="color:var(--tier-def)">${tiers.def.toLocaleString()} 股</div>
+            <div class="kpi-sub">${fmtNT(tiers.def * stock.price)}｜分三批紀律減碼轉現金</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-lbl">蛛網套利艙 (${stock.gridPct}%)</div>
+            <div class="kpi-val tnum" style="color:var(--tier-grid)">${tiers.grid.toLocaleString()} 股</div>
+            <div class="kpi-sub">${fmtNT(tiers.grid * stock.price)}｜區間震盪低買高賣</div>
+          </div>
+        </div>
+      </section>
+
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">🛡️ 三批防禦減碼觸發價</h2>
+            <span class="badge">${stock.defenseModel === 'highvol' ? '高波動模型' : '標準模型'}</span>
+          </div>
+          <div class="m-list">
+            ${tranches.map(t => `
+              <div class="callout ${t.triggered ? 'danger' : ''}" style="margin-bottom:0;">
+                <div>
+                  <div style="display:flex;align-items:center;gap:6px;margin-bottom:3px;">
+                    <span class="badge ${t.triggered ? 'badge-danger' : 'badge-ok'}">${t.triggered ? '🔴 已觸發' : '⏳ 待命'}</span>
+                    <strong>第 ${t.batch} 批（回檔 ${t.dropPct}%）</strong>
+                  </div>
+                  <div class="tnum" style="font-size:0.8rem;color:var(--text-2);">
+                    減碼 ${t.shares.toLocaleString()} 股 · 回收 ${fmtNT(t.proceeds)} · 預估損益 <span class="${t.pnl >= 0 ? 'text-up' : 'text-down'}">${fmtSign(t.pnl)}</span>
+                  </div>
+                </div>
+                <div style="text-align:right;">
+                  <div class="text-muted" style="font-size:0.7rem;">觸發價</div>
+                  <div class="tnum" style="font-size:1.15rem;font-weight:800;">${E.fmtPrice(t.triggerPrice, stock.type)}</div>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">🚪 三路徑接回紀律（防賣飛逃生門）</h2>
+          </div>
+          <div class="m-list">
+            <div class="callout brand" style="margin-bottom:0;">
+              <div style="width:100%;">
+                <div style="font-weight:800;margin-bottom:6px;">路徑 A｜左側深跌三批接回</div>
+                <div class="m-kv-grid cols-3" style="margin-bottom:0;">
+                  ${reentry.pathA.map(p => `
+                    <div>
+                      <div class="m-kv-lbl">第${p.step}批 (${p.dropPct}%)</div>
+                      <div class="m-kv-val text-down">${E.fmtPrice(p.price, stock.type)}</div>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+            </div>
+            <div class="callout ok" style="margin-bottom:0;">
+              <div>
+                <div style="font-weight:800;">路徑 B｜右側站穩 20MA 確認轉強</div>
+                <div style="font-size:0.78rem;color:var(--text-2);">收盤連續站上 20MA + 1% 時分批回補防禦艙</div>
+              </div>
+              <div class="tnum" style="font-size:1.15rem;font-weight:800;">${E.fmtPrice(reentry.pathB, stock.type)}</div>
+            </div>
+            <div class="callout warn" style="margin-bottom:0;">
+              <div>
+                <div style="font-weight:800;">路徑 C｜防賣飛逃生門 (H' × 98.5%)</div>
+                <div style="font-size:0.78rem;color:var(--text-2);">假回檔 V 轉逼近前高時果斷買回，絕不踏空主升段</div>
+              </div>
+              <div class="tnum" style="font-size:1.15rem;font-weight:800;">${E.fmtPrice(reentry.pathC, stock.type)}</div>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // SUB-TAB 3: SPIDERWEB STRATEGY WORKBENCH
+  // =========================================================================
+  function renderSpiderweb(state, stock) {
+    const E = window.Engines;
+    const m = E.calcSpiderwebMetrics(stock);
+    const g = stock.grid;
+
+    return `
+      ${renderStockSelector(state, stock)}
+
+      ${m.hitMinFee ? `
+        <div class="callout danger">
+          <div><strong>⚠️ 低消摩擦警示：</strong>單格委託金額 ${fmtNT(m.orderAmt)} 低於 ${m.minFee} 元低消門檻（建議 ≥ ${fmtNT(m.suggestedMinAmt)}），手續費將侵蝕價差！</div>
+          <button class="btn btn-sm btn-danger" data-action="fix-min-fee" data-stock-id="${esc(stock.id)}">改為 1 元低消</button>
+        </div>
+      ` : ''}
+
+      ${m.rangeConflict ? `
+        <div class="callout warn">
+          <div><strong>⚠️ 區間衝突警示：</strong>蛛網下界 (${E.fmtPrice(m.lower, stock.type)}) 低於第一防禦減碼線 (${E.fmtPrice(m.def1Price, stock.type)})，恐出現「邊減碼邊接刀」衝突！</div>
+          <button class="btn btn-sm btn-primary" data-action="fix-grid-conflict" data-stock-id="${esc(stock.id)}">一鍵對齊防禦線</button>
+        </div>
+      ` : ''}
+
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">🕸️ 蛛網參數與摩擦精算</h2>
+            <span class="badge">${m.isOddLot ? '盤中零股' : '整股交易'}</span>
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label>區間上界 (Upper)</label>
+              <input type="number" step="0.05" class="editable" value="${g.upper}" data-grid-input="${esc(stock.id)}" data-field="upper" />
+            </div>
+            <div class="field">
+              <label>區間下界 (Lower)</label>
+              <input type="number" step="0.05" class="editable" value="${g.lower}" data-grid-input="${esc(stock.id)}" data-field="lower" />
+            </div>
+            <div class="field">
+              <label>切分格數 (2~30)</label>
+              <input type="number" min="2" max="30" step="1" class="editable" value="${g.count}" data-grid-input="${esc(stock.id)}" data-field="count" />
+            </div>
+            <div class="field">
+              <label>單格股數 (${m.isOddLot ? '零股' : `${g.sharesPerGrid / 1000}張`})</label>
+              <input type="number" min="1" step="50" class="editable" value="${g.sharesPerGrid}" data-grid-input="${esc(stock.id)}" data-field="sharesPerGrid" />
+            </div>
+            <div class="field">
+              <label>手續費折數 (如 0.28)</label>
+              <input type="number" min="0.05" max="1" step="0.02" class="editable" value="${g.discount}" data-grid-input="${esc(stock.id)}" data-field="discount" />
+            </div>
+            <div class="field">
+              <label>單筆低消門檻</label>
+              <select class="editable" data-grid-input="${esc(stock.id)}" data-field="minFee">
+                <option value="1" ${m.minFee === 1 ? 'selected' : ''}>1 元低消 (零股/專案)</option>
+                <option value="20" ${m.minFee === 20 ? 'selected' : ''}>20 元低消 (一般整股)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="m-kv-grid" style="margin-top:14px;">
+            <div><div class="m-kv-lbl">有效格數 / 均距</div><div class="m-kv-val">${m.effectiveGrids} 格 / ${m.avgStep.toFixed(2)}</div></div>
+            <div><div class="m-kv-lbl">單格委託金額</div><div class="m-kv-val">${fmtNT(m.orderAmt)}</div></div>
+            <div><div class="m-kv-lbl">單趟摩擦成本</div><div class="m-kv-val text-warn">NT$${m.totalFriction} (買${m.buyFee}+賣${m.sellFee}+稅${m.sellTax})</div></div>
+            <div><div class="m-kv-lbl">單格預估淨利</div><div class="m-kv-val ${m.netProfit > 0 ? 'text-up' : 'text-danger'}">${fmtNT(m.netProfit)} (${m.netProfitPct.toFixed(2)}%)</div></div>
+            <div style="grid-column:1/-1;"><div class="m-kv-lbl">估計買方預備現金需求</div><div class="m-kv-val">${fmtNT(m.requiredBuyCash)}</div></div>
+          </div>
+
+          <div class="btn-row" style="margin-top:10px;">
+            <button class="btn btn-primary" style="flex:1;" data-subtab-group="stocks" data-subtab="brokers">🏦 查看五大券商設定轉譯 →</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <h2 class="card-title">📐 官方檔位掛單價梯 (${m.lines.length} 條線)</h2>
+            <span class="badge badge-brand">現價 ${E.fmtPrice(stock.price, stock.type)}</span>
+          </div>
+          <div class="ladder-list">
+            ${m.lines.map((lp, idx) => {
+              const dist = ((lp - stock.price) / stock.price) * 100;
+              const isSpot = Math.abs(lp - stock.price) <= E.getTwTickSize(stock.price, stock.type);
+              const cls = isSpot ? 'spot' : (lp > stock.price ? 'sell' : 'buy');
+              const tag = isSpot ? '現價基準' : (lp > stock.price ? '掛賣止盈' : '掛買低吸');
+              return `<div class="ladder-row ${cls}">
+                <div style="display:flex;align-items:center;gap:8px;">
+                  <span class="badge">#${m.lines.length - idx}</span>
+                  <strong>${tag}</strong>
+                </div>
+                <div class="tnum" style="font-weight:800;font-size:0.95rem;">${E.fmtPrice(lp, stock.type)}</div>
+                <div class="tnum text-muted" style="font-size:0.78rem;">${g.sharesPerGrid}股 (${dist >= 0 ? '+' : ''}${dist.toFixed(1)}%)</div>
+              </div>`;
+            }).join('')}
+          </div>
+        </section>
+      </div>
+    `;
+  }
+
+  // =========================================================================
+  // SUB-TAB 4: FIVE BROKERS TRANSLATOR + SIX-SCENARIO STRESS TEST
+  // =========================================================================
+  function renderBrokersAndStress(state, stock, portSum) {
+    const E = window.Engines;
+    const brokers = E.buildBrokerTexts(stock);
+    const scenarios = E.getStressScenariosData(portSum);
+    const isCompact = window.innerWidth < 900 || state.ui.forceMobile;
+
+    return `
+      ${renderStockSelector(state, stock)}
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">🏦 五大券商智慧單參數轉譯表</h2>
+            <div class="card-sub">針對 ${esc(stock.code)} ${esc(stock.name)} 的蛛網參數自動生成，點擊即可複製貼上備忘</div>
+          </div>
+        </div>
+        <div class="grid-2">
+          ${brokers.map((b, idx) => `
+            <div class="m-card" style="box-shadow:none;background:var(--surface-2);">
+              <div class="m-card-head" style="margin-bottom:6px;">
+                <div>
+                  <div class="m-card-title">${esc(b.name)} <span class="badge badge-brand">${esc(b.app)}</span></div>
+                  <div class="m-card-sub">${esc(b.minFeeNote)}</div>
+                </div>
+                <button class="btn btn-sm btn-primary" data-action="copy-broker" data-broker-idx="${idx}">📋 複製</button>
+              </div>
+              <textarea readonly rows="5" style="font-size:0.78rem;line-height:1.45;background:var(--surface);" id="broker-txt-${idx}">${esc(b.text)}</textarea>
+              <div style="font-size:0.74rem;color:var(--warn);margin-top:6px;">⚠️ 實戰避坑：${esc(b.pitfall)}</div>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">📉 六大情境壓力測試（單純死抱 vs 三層蛛網策略）</h2>
+            <div class="card-sub tnum">以目前台股總淨值 ${fmtNT(portSum.totalEquity)} 與實際三層權重即時推算</div>
+          </div>
+        </div>
+        ${window.Charts.renderStressBarSvg(scenarios, isCompact)}
+        <div class="grid-3" style="margin-top:14px;">
+          ${scenarios.map(sc => `
+            <div class="m-card" style="box-shadow:none;background:var(--surface-2);">
+              <div class="m-card-head" style="margin-bottom:6px;">
+                <strong style="font-size:0.9rem;">${esc(sc.name)}</strong>
+                <span class="badge ${sc.excess >= 0 ? 'badge-up' : 'badge-down'}">超額 ${sc.excess >= 0 ? '+' : ''}${(sc.excess * 100).toFixed(1)}%</span>
+              </div>
+              <div style="font-size:0.76rem;color:var(--text-2);margin-bottom:8px;">${esc(sc.desc)}</div>
+              <div class="m-kv-grid" style="margin-bottom:0;background:var(--surface);">
+                <div>
+                  <div class="m-kv-lbl">單純死抱</div>
+                  <div class="m-kv-val ${sc.bhRet >= 0 ? 'text-up' : 'text-down'}">${sc.bhRet >= 0 ? '+' : ''}${(sc.bhRet * 100).toFixed(1)}%</div>
+                  <div style="font-size:0.72rem;color:var(--text-3);">${fmtNT(sc.bhNav)}</div>
+                </div>
+                <div>
+                  <div class="m-kv-lbl">三層蛛網策略</div>
+                  <div class="m-kv-val ${sc.stratRet >= 0 ? 'text-up' : 'text-down'}">${sc.stratRet >= 0 ? '+' : ''}${(sc.stratRet * 100).toFixed(1)}%</div>
+                  <div style="font-size:0.72rem;color:var(--text-3);">${fmtNT(sc.stratNav)}</div>
+                </div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      </section>
+    `;
+  }
+
+  function render(state, computed) {
+    const sub = state.ui.subTabs.stocks || 'holdings';
+    const selected = state.stocks.find(s => s.id === state.ui.selectedStockId) || state.stocks[0];
+    let body = '';
+    if (sub === 'holdings') body = renderHoldings(state, computed.portSum);
+    else if (sub === 'defense' && selected) body = renderDefense(state, selected);
+    else if (sub === 'spiderweb' && selected) body = renderSpiderweb(state, selected);
+    else if (selected) body = renderBrokersAndStress(state, selected, computed.portSum);
+    return renderSubTabs(sub) + body;
+  }
+
+  return { render };
+})();

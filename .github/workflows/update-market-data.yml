@@ -1,0 +1,40 @@
+name: Auto-Update Taiwan Market & CBC Live Data
+
+on:
+  schedule:
+    # Mon-Fri Taiwan trading hours (09:05 - 13:35 TST = 01:05 - 05:35 UTC) every 30 min
+    - cron: '5,35 1-5 * * 1-5'
+    # Post-close & evening updates (14:15, 18:30 TST = 06:15, 10:30 UTC)
+    - cron: '15 6 * * 1-5'
+    - cron: '30 10 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-data:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Fetch live TWSE, TPEx, Yahoo, FinMind & CBC data
+        run: python3 scripts/fetch_live_data.py
+
+      - name: Commit updated live snapshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add data/live-snapshot.json data/tw-all-quotes.json
+          if git diff --cached --quiet; then
+            echo "No market data changes to commit."
+          else
+            git commit -m "chore(data): auto-update TW market & CBC live snapshot"
+            git push
+          fi

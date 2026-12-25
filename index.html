@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="zh-Hant" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <title>台股戰情 × 貸款配息總控｜整合行動版</title>
+  <meta name="description" content="整合台股三層分艙與蛛網策略戰情、多筆貸款動態總控、中央銀行即時利率監控、逐月配息對撞現金流與二代健保稅務精算的行動優先 PWA 財務指揮中心。" />
+  <meta name="theme-color" content="#0f294a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="台股貸款總控" />
+
+  <link rel="manifest" href="./manifest.webmanifest" />
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" sizes="180x180" href="./icons/apple-touch-icon.png" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@500;600;700;800&family=Noto+Sans+TC:wght@500;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./css/styles.css" />
+</head>
+<body>
+  <!-- Sticky Topbar -->
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand-wrap">
+        <div class="brand-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3 17l6-6 4 4 8-8" />
+            <path d="M17 7h4v4" />
+            <path d="M3 21h18" />
+          </svg>
+        </div>
+        <div class="brand-title-box">
+          <h1 class="brand-title">台股戰情 × 貸款配息總控</h1>
+          <div class="brand-sub">三層分艙蛛網 · 央行利率 · 配息現金流對撞</div>
+        </div>
+      </div>
+
+      <!-- Desktop Top Navigation -->
+      <nav class="desktop-nav" aria-label="主導覽列">
+        <button type="button" class="desktop-nav-btn active" data-nav-tab="overview">📊 總覽</button>
+        <button type="button" class="desktop-nav-btn" data-nav-tab="stocks">📈 台股戰情</button>
+        <button type="button" class="desktop-nav-btn" data-nav-tab="clash">💥 配息對撞</button>
+        <button type="button" class="desktop-nav-btn" data-nav-tab="loans">🏦 貸款央行</button>
+        <button type="button" class="desktop-nav-btn" data-nav-tab="ledger">📒 實戰帳本</button>
+      </nav>
+
+      <div class="topbar-actions">
+        <button type="button" class="sync-pill" id="syncPillBtn" title="立即更新最新股價、配息與央行利率">
+          <span class="sync-dot"></span>
+          <span class="sync-spin">🔄</span>
+          <span class="sync-lbl">即時更新</span>
+        </button>
+        <button type="button" class="icon-btn" id="themeToggleBtn" title="切換淺色 / 深色主題" aria-label="切換主題">🌙</button>
+        <button type="button" class="icon-btn" id="settingsBtn" title="設定、同步診斷、智慧貼上與備份" aria-label="設定與工具">⚙️</button>
+      </div>
+    </div>
+  </header>
+
+  <!-- Live Market & CBC Ticker Strip -->
+  <div class="ticker-bar">
+    <div class="ticker-inner" id="tickerInner">
+      <div class="ticker-group"><span class="ticker-item">正在載入即時市場與央行利率…</span></div>
+    </div>
+  </div>
+
+  <!-- Optional PWA Install Banner -->
+  <div class="pwa-banner" id="pwaBanner" style="display:none;">
+    <div class="pwa-banner-inner">
+      <span>📲 <strong>安裝到手機主畫面</strong>：開啟更快速、支援全螢幕操作與離線檢視。</span>
+      <div class="btn-row">
+        <button type="button" class="btn btn-sm btn-primary" id="pwaInstallBtn">立即安裝</button>
+        <button type="button" class="btn btn-sm" id="pwaDismissBtn">✕</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dynamic Main View Container -->
+  <main class="app-main" id="appMain"></main>
+
+  <!-- Mobile Bottom 5-Tab Navigation -->
+  <nav class="bottom-nav" aria-label="行動版底部導覽">
+    <button type="button" class="bottom-nav-btn active" data-nav-tab="overview">
+      <span class="nav-ico">📊</span><span class="nav-lbl">總覽</span>
+    </button>
+    <button type="button" class="bottom-nav-btn" data-nav-tab="stocks">
+      <span class="nav-ico">📈</span><span class="nav-lbl">台股</span>
+    </button>
+    <button type="button" class="bottom-nav-btn" data-nav-tab="clash">
+      <span class="nav-ico">💥</span><span class="nav-lbl">對撞</span>
+    </button>
+    <button type="button" class="bottom-nav-btn" data-nav-tab="loans">
+      <span class="nav-ico">🏦</span><span class="nav-lbl">貸款</span>
+    </button>
+    <button type="button" class="bottom-nav-btn" data-nav-tab="ledger">
+      <span class="nav-ico">📒</span><span class="nav-lbl">帳本</span>
+    </button>
+  </nav>
+
+  <!-- Universal Bottom Sheet / Modal -->
+  <div class="sheet-backdrop" id="sheetBackdrop" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <div class="sheet-panel" id="sheetPanel">
+      <div class="sheet-handle"></div>
+      <div class="sheet-head">
+        <h3 class="sheet-title" id="sheetTitle"></h3>
+        <button type="button" class="icon-btn" id="sheetCloseBtn" aria-label="關閉">✕</button>
+      </div>
+      <div class="sheet-body" id="sheetBody"></div>
+      <div class="sheet-foot" id="sheetFoot"></div>
+    </div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div class="toast-stack" id="toastStack" aria-live="polite"></div>
+
+  <!-- Application Modules -->
+  <script src="./js/defaults.js"></script>
+  <script src="./js/engines.js"></script>
+  <script src="./js/charts.js"></script>
+  <script src="./js/live-sync.js"></script>
+  <script src="./js/views-overview.js"></script>
+  <script src="./js/views-stocks.js"></script>
+  <script src="./js/views-clash.js"></script>
+  <script src="./js/views-loans.js"></script>
+  <script src="./js/views-ledger.js"></script>
+  <script src="./js/modals.js"></script>
+  <script src="./js/app.js"></script>
+</body>
+</html>

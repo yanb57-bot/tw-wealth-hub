@@ -1,0 +1,1040 @@
+/**
+ * Pure Financial Calculation Engines (Unified Stock War Room + Loan x Dividend Master Control)
+ * Zero DOM dependencies — 100% testable and bug-fixed.
+ */
+
+window.Engines = (function () {
+  // =========================================================================
+  // PART A: TAIWAN STOCK WAR ROOM ENGINE (stock-v7, all bugs fixed)
+  // =========================================================================
+
+  function getTwTickSize(price, type = 'ETF') {
+    const p = Math.max(0.01, Number(price) || 0.01);
+    if (type === 'ETF') return p < 50 ? 0.01 : 0.05;
+    if (p < 10) return 0.01;
+    if (p < 50) return 0.05;
+    if (p < 100) return 0.1;
+    if (p < 500) return 0.5;
+    if (p < 1000) return 1;
+    return 5;
+  }
+
+  function roundToTwTick(price, type = 'ETF') {
+    const p = Math.max(0.01, Number(price) || 0.01);
+    const tick = getTwTickSize(p, type);
+    const rounded = Math.round(p / tick + 1e-9) * tick;
+    const dec = tick < 0.1 ? 2 : tick < 1 ? 1 : 0;
+    return Number(rounded.toFixed(dec));
+  }
+
+  function fmtPrice(p, type = 'ETF') {
+    const n = Number(p) || 0;
+    const tick = getTwTickSize(n, type);
+    const dec = tick < 0.1 ? 2 : tick < 1 ? 1 : 0;
+    return n.toFixed(dec);
+  }
+
+  function calcAdjustedHigh(stock) {
+    const sr = Number(stock.splitRatio) > 0 ? Number(stock.splitRatio) : 1;
+    const raw = Math.max(0.01, (Number(stock.refHigh) || Number(stock.price) || 1) / sr - (Number(stock.div) || 0));
+    return roundToTwTick(raw, stock.type);
+  }
+
+  function calcUnrealized(stock) {
+    const mv = (Number(stock.price) || 0) * (Number(stock.shares) || 0);
+    const cost = (Number(stock.avgCost) || 0) * (Number(stock.shares) || 0);
+    if (cost > 0 && stock.shares > 0) {
+      const pnl = mv - cost;
+      return { marketValue: mv, costBasis: cost, pnl, roiPct: (pnl / cost) * 100 };
+    }
+    return { marketValue: mv, costBasis: 0, pnl: 0, roiPct: 0 };
+  }
+
+  function getDrawdownPct(stock) {
+    const hAdj = calcAdjustedHigh(stock);
+    if (!hAdj) return 0;
+    return ((stock.price - hAdj) / hAdj) * 100;
+  }
+
+  function getTierShares(stock) {
+    const total = Math.max(0, Number(stock.shares) || 0);
+    const core = Math.round((total * (Number(stock.corePct) || 0)) / 100);
+    const def = Math.round((total * (Number(stock.defPct) || 0)) / 100);
+    const grid = Math.max(0, total - core - def);
+    return { core, def, grid };
+  }
+
+  function getDefenseTranches(stock) {
+    const hAdj = calcAdjustedHigh(stock);
+    const drops = stock.defenseModel === 'highvol' ? [-6, -10, -15] : [-4, -7, -10];
+    const { def } = getTierShares(stock);
+    const perBatch = Math.floor(def / 3);
+    return drops.map((dropPct, i) => {
+      const triggerPrice = roundToTwTick(hAdj * (1 + dropPct / 100), stock.type);
+      const shares = i < 2 ? perBatch : Math.max(0, def - perBatch * 2);
+      const proceeds = Math.round(triggerPrice * shares);
+      const pnl = stock.avgCost > 0 ? Math.round((triggerPrice - stock.avgCost) * shares) : 0;
+      const triggered = stock.price <= triggerPrice;
+      return {
+        batch: i + 1,
+        dropPct,
+        triggerPrice,
+        shares,
+        proceeds,
+        pnl,
+        triggered,
+      };
+    });
+  }
+
+  function getReentryPaths(stock) {
+    const hAdj = calcAdjustedHigh(stock);
+    const dropsA = stock.defenseModel === 'highvol' ? [-18, -24, -30] : [-12, -16, -20];
+    const pathA = dropsA.map((d, i) => ({
+      step: i + 1,
+      dropPct: d,
+      price: roundToTwTick(hAdj * (1 + d / 100), stock.type),
+    }));
+    const pathB = roundToTwTick((stock.ma20 || stock.price) * 1.01, stock.type);
+    const pathC = roundToTwTick(hAdj * 0.985, stock.type);
+    return { pathA, pathB, pathC };
+  }
+
+  function getStockSignal(stock) {
+    const tranches = getDefenseTranches(stock);
+    const trigCount = tranches.filter(t => t.triggered).length;
+    if (trigCount > 0) {
+      return { level: 'defense', label: `🔴 防禦減碼 (${trigCount}/3)`, badgeClass: 'badge-danger', priority: 1 };
+    }
+    const g = stock.grid || {};
+    if (stock.price < g.lower || stock.price > g.upper) {
+      return { level: 'grid_break', label: '🟣 蛛網破框', badgeClass: 'badge-brand', priority: 2 };
+    }
+    if (stock.ma20 > 0 && stock.price < stock.ma20) {
+      return { level: 'ma20', label: '🟡 跌破 20MA', badgeClass: 'badge-warn', priority: 3 };
+    }
+    return { level: 'ok', label: '🟢 穩健續抱', badgeClass: 'badge-ok', priority: 4 };
+  }
+
+  function calcSpiderwebMetrics(stock) {
+    const g = stock.grid || {};
+    const upper = Math.max(0.02, Number(g.upper) || stock.price * 1.08);
+    const lower = Math.max(0.01, Math.min(upper - getTwTickSize(upper, stock.type), Number(g.lower) || stock.price * 0.92));
+    const count = Math.max(2, Math.min(30, parseInt(g.count, 10) || 8));
+    const sharesPerGrid = Math.max(1, parseInt(g.sharesPerGrid, 10) || 100);
+    const discount = Math.max(0.05, Math.min(1, Number(g.discount) || 0.28));
+    // Fixed NaN bug from stock-v7:
+    const minFeeParsed = Number(g.minFee);
+    const minFee = Number.isFinite(minFeeParsed) && minFeeParsed >= 0 ? minFeeParsed : 1;
+
+    const rawStep = (upper - lower) / count;
+    const lineSet = new Set();
+    for (let i = 0; i <= count; i++) {
+      lineSet.add(roundToTwTick(lower + rawStep * i, stock.type));
+    }
+    const lines = [...lineSet].sort((a, b) => b - a); // Descending ladder
+    const effectiveGrids = Math.max(1, lines.length - 1);
+    const avgStep = (lines[0] - lines[lines.length - 1]) / effectiveGrids;
+    const avgPrice = (upper + lower) / 2;
+
+    const orderAmt = avgPrice * sharesPerGrid;
+    const sellAmt = (avgPrice + avgStep) * sharesPerGrid;
+    const feeRate = 0.001425 * discount;
+    const taxRate = stock.type === 'ETF' ? 0.001 : 0.003;
+
+    const buyFee = Math.max(minFee, Math.floor(orderAmt * feeRate));
+    const sellFee = Math.max(minFee, Math.floor(sellAmt * feeRate));
+    const sellTax = Math.floor(sellAmt * taxRate);
+
+    const grossProfit = avgStep * sharesPerGrid;
+    const totalFriction = buyFee + sellFee + sellTax;
+    const netProfit = grossProfit - totalFriction;
+    const netProfitPct = orderAmt > 0 ? (netProfit / orderAmt) * 100 : 0;
+
+    const hitMinFee = minFee > 1 && orderAmt * feeRate < minFee;
+    const suggestedMinAmt = Math.ceil(minFee / feeRate);
+    const def1Price = getDefenseTranches(stock)[0].triggerPrice;
+    const rangeConflict = lower < def1Price;
+    const isOddLot = sharesPerGrid % 1000 !== 0;
+    const requiredBuyCash = Math.round(orderAmt * Math.ceil(effectiveGrids / 2));
+
+    return {
+      upper, lower, count, sharesPerGrid, discount, minFee,
+      lines, effectiveGrids, avgStep, avgPrice,
+      orderAmt, buyFee, sellFee, sellTax,
+      grossProfit, totalFriction, netProfit, netProfitPct,
+      hitMinFee, suggestedMinAmt, def1Price, rangeConflict,
+      isOddLot, requiredBuyCash,
+    };
+  }
+
+  function smartAllocateStock(stock) {
+    const isHighVol = stock.type === 'STOCK' || /科技|成長|FANG|NASDAQ|半導體|AI|MAG7/i.test(stock.category + stock.name);
+    const isHighDiv = /高息|防禦|低波|債|收益/i.test(stock.category + stock.name);
+
+    const next = { ...stock, grid: { ...stock.grid } };
+    if (isHighVol) {
+      next.defenseModel = 'highvol';
+      next.corePct = 45; next.defPct = 35; next.gridPct = 20;
+    } else if (isHighDiv) {
+      next.defenseModel = 'standard';
+      next.corePct = 60; next.defPct = 20; next.gridPct = 20;
+    } else {
+      next.defenseModel = 'standard';
+      next.corePct = 50; next.defPct = 30; next.gridPct = 20;
+    }
+
+    const hAdj = calcAdjustedHigh(next);
+    const def1 = getDefenseTranches(next)[0].triggerPrice;
+    const tick = getTwTickSize(next.price, next.type);
+    const lowFactor = isHighVol ? 0.91 : (isHighDiv ? 0.94 : 0.92);
+    const highFactor = isHighVol ? 1.09 : (isHighDiv ? 1.06 : 1.08);
+
+    next.grid.lower = roundToTwTick(Math.max(next.price * lowFactor, def1 + tick), next.type);
+    next.grid.upper = roundToTwTick(Math.max(hAdj * 1.03, next.price * highFactor, next.grid.lower + tick * 6), next.type);
+    const mv = next.price * next.shares;
+    next.grid.count = mv >= 300000 ? 8 : 6;
+
+    // Ensure sharesPerGrid avoids minFee friction if minFee >= 20
+    const feeRate = 0.001425 * (next.grid.discount || 0.28);
+    if ((next.grid.minFee || 1) >= 20 && next.price > 0) {
+      const minAmt = Math.ceil(next.grid.minFee / feeRate);
+      if (next.price * next.grid.sharesPerGrid < minAmt) {
+        next.grid.sharesPerGrid = Math.max(100, Math.ceil(minAmt / next.price / 100) * 100);
+      }
+    }
+    return next;
+  }
+
+  function buildBrokerTexts(stock) {
+    const m = calcSpiderwebMetrics(stock);
+    const unit = m.isOddLot ? `盤中零股 ${m.sharesPerGrid} 股` : `整股 ${m.sharesPerGrid / 1000} 張 (${m.sharesPerGrid}股)`;
+    const pUp = fmtPrice(m.upper, stock.type);
+    const pLo = fmtPrice(m.lower, stock.type);
+    const stepStr = m.avgStep.toFixed(2);
+    const head = `標的：${stock.code} ${stock.name}｜區間 ${pLo}～${pUp}｜共 ${m.effectiveGrids} 格 (均距 ${stepStr})｜單格 ${unit}`;
+
+    return [
+      {
+        name: '元大證券', app: '投資先生 App',
+        minFeeNote: '盤中零股/整股依專案低消 (常見 1 元 / 20 元)',
+        pitfall: '智慧下單「網格交易」預設多為整股張數，若設零股請切至「零股條件單」或分批限價單。',
+        text: `【元大投資先生｜蛛網設定】\n${head}\n路徑：交易 → 智慧下單 → 區間網格/長效條件單\n・基準價：${fmtPrice(stock.price, stock.type)}\n・價格上下限：${pLo} ~ ${pUp}\n・每格價差：${stepStr} 元｜每筆委託：${unit}\n・預估單格淨利：NT$${Math.round(m.netProfit).toLocaleString()} (${m.netProfitPct.toFixed(2)}%)`,
+      },
+      {
+        name: '凱基證券', app: '隨身 e 策略',
+        minFeeNote: '電子下單低消依營業員折扣 (零股常見 1 元)',
+        pitfall: '「定價定額／智慧單」到期日最長 30 天，跨月記得續約重掛。',
+        text: `【凱基隨身 e 策略｜蛛網設定】\n${head}\n路徑：智慧下單 → 雙向觸價 / 區間震盪單\n・買進低吸區：${pLo} ~ ${fmtPrice(stock.price, stock.type)}\n・賣出止盈區：${fmtPrice(stock.price, stock.type)} ~ ${pUp}\n・每格間距：${stepStr} 元｜數量：${unit}\n・買方備用金估計：NT$${m.requiredBuyCash.toLocaleString()}`,
+      },
+      {
+        name: '富邦證券', app: '富邦 e 點通 / AI PRO',
+        minFeeNote: '新戶及盤中零股常見 1 元低消 (請確認折讓方式)',
+        pitfall: '富邦長效單需勾選「ROD 限價」並注意除權息日會自動取消原掛單，除息後請依 H\' 重新調整。',
+        text: `【富邦 AI PRO｜蛛網設定】\n${head}\n路徑：智慧條件單 → 區間低買高賣\n・監控區間：${pLo} ~ ${pUp} (有效格數 ${m.effectiveGrids})\n・每筆委託：${unit} (限價 ROD)\n・防禦第一減碼線提醒：${fmtPrice(m.def1Price, stock.type)}`,
+      },
+      {
+        name: '永豐金證券', app: '大戶投 App',
+        minFeeNote: '盤中零股 1 元低消、電子手續費 2 折起',
+        pitfall: '大戶投智慧單若同時掛多筆買單會預先圈存交割額度，請確認備用現金池充足。',
+        text: `【永豐大戶投｜蛛網設定】\n${head}\n路徑：智慧單 → 條件單 → 價格觸發買/賣\n・區間設定：${pLo} ~ ${pUp}｜格距 ${stepStr}\n・單格股數：${unit}\n・單趟摩擦成本：NT$${m.totalFriction} (買${m.buyFee}+賣${m.sellFee}+稅${m.sellTax})`,
+      },
+      {
+        name: '群益證券', app: '掌中財神 / 贏家 Pro',
+        minFeeNote: '電子交易低消 20 元 (零股依專案 1 元)',
+        pitfall: '「群益超光速／智慧單」若設定觸價市價單滑價較大，ETF 建議一律改用「觸價限價」。',
+        text: `【群益贏家 Pro｜蛛網設定】\n${head}\n路徑：智慧下單 → 雲端移動停利 / 區間網格\n・上下界：${pLo} ~ ${pUp}｜切分 ${m.effectiveGrids} 格\n・委託條件：觸價限價｜單格 ${unit}\n・估計買方現金需求：NT$${m.requiredBuyCash.toLocaleString()}`,
+      },
+    ];
+  }
+
+  function calcStockLedgerSummary(stockLedger, cashReserve) {
+    let netCashDelta = 0;
+    let defenseCash = 0;
+    let gridPnl = 0;
+    let dividendCash = 0;
+    let totalRealizedPnl = 0;
+    let totalFeeTax = 0;
+
+    (stockLedger || []).forEach(tx => {
+      const gross = (Number(tx.price) || 0) * (Number(tx.shares) || 0);
+      const fee = Number(tx.feeTax) || 0;
+      const pnl = Number(tx.realizedPnl) || 0;
+      totalFeeTax += fee;
+      totalRealizedPnl += pnl;
+
+      if (tx.side === '賣出') {
+        const net = gross - fee;
+        netCashDelta += net;
+        if (tx.layer === '防禦') defenseCash += net;
+      } else if (tx.side === '買進') {
+        const net = gross + fee;
+        netCashDelta -= net;
+        if (tx.layer === '防禦') defenseCash -= net;
+      } else if (tx.side === '入帳') {
+        const net = gross - fee;
+        netCashDelta += net;
+        dividendCash += net;
+      }
+      if (tx.layer === '蛛網') gridPnl += pnl;
+    });
+
+    return {
+      cashReserve: Number(cashReserve) || 0,
+      netCashDelta: Math.round(netCashDelta),
+      totalCashPool: Math.round((Number(cashReserve) || 0) + netCashDelta),
+      defenseCash: Math.round(defenseCash),
+      gridPnl: Math.round(gridPnl),
+      dividendCash: Math.round(dividendCash),
+      totalRealizedPnl: Math.round(totalRealizedPnl),
+      totalFeeTax: Math.round(totalFeeTax),
+    };
+  }
+
+  function calcPortfolioSummary(stocks, stockLedger, cashReserve) {
+    const led = calcStockLedgerSummary(stockLedger, cashReserve);
+    let totalVal = 0;
+    let totalCost = 0;
+    let coreVal = 0;
+    let defVal = 0;
+    let gridVal = 0;
+    let defenseAlerts = 0;
+    let ma20Alerts = 0;
+    let gridBreakAlerts = 0;
+    const alerts = [];
+
+    (stocks || []).forEach(s => {
+      const u = calcUnrealized(s);
+      totalVal += u.marketValue;
+      totalCost += u.costBasis;
+      coreVal += u.marketValue * (s.corePct / 100);
+      defVal += u.marketValue * (s.defPct / 100);
+      gridVal += u.marketValue * (s.gridPct / 100);
+
+      const sig = getStockSignal(s);
+      if (sig.level === 'defense') {
+        defenseAlerts++;
+        alerts.push({ stockId: s.id, code: s.code, name: s.name, sig, targetSubTab: 'defense', detail: `現價 ${fmtPrice(s.price, s.type)} 觸發防禦減碼線` });
+      } else if (sig.level === 'grid_break') {
+        gridBreakAlerts++;
+        alerts.push({ stockId: s.id, code: s.code, name: s.name, sig, targetSubTab: 'spiderweb', detail: `現價 ${fmtPrice(s.price, s.type)} 超出蛛網 [${s.grid.lower}~${s.grid.upper}]` });
+      } else if (sig.level === 'ma20') {
+        ma20Alerts++;
+        alerts.push({ stockId: s.id, code: s.code, name: s.name, sig, targetSubTab: 'defense', detail: `現價 ${fmtPrice(s.price, s.type)} 低於 20MA (${fmtPrice(s.ma20, s.type)})` });
+      }
+    });
+
+    const totalPnl = totalVal - totalCost;
+    const totalRoiPct = totalCost > 0 ? (totalPnl / totalCost) * 100 : 0;
+    const totalEquity = totalVal + led.totalCashPool;
+
+    return {
+      totalVal: Math.round(totalVal),
+      totalCost: Math.round(totalCost),
+      totalPnl: Math.round(totalPnl),
+      totalRoiPct,
+      coreVal: Math.round(coreVal),
+      defVal: Math.round(defVal),
+      gridVal: Math.round(gridVal),
+      totalEquity: Math.round(totalEquity),
+      defenseAlerts,
+      ma20Alerts,
+      gridBreakAlerts,
+      alerts,
+      ledger: led,
+    };
+  }
+
+  function getStressScenariosData(portSum) {
+    // Fixed small-equity distortion bug (no artificial 100k floor unless equity <= 0)
+    const baseEq = portSum.totalEquity > 0 ? portSum.totalEquity : 100000;
+    const stockW = portSum.totalVal / baseEq;
+    const coreW = portSum.coreVal / baseEq;
+    const defW = portSum.defVal / baseEq;
+    const gridW = portSum.gridVal / baseEq;
+    const cashW = Math.max(0, portSum.ledger.totalCashPool) / baseEq;
+
+    const defs = [
+      { name: '1. 單邊大漲', shortName: '單邊大漲', mkt: 0.35, defEff: 0.31, gridEff: 0.16, desc: '主升段強攻，核心艙完整參與，蛛網高拋略少於死抱。' },
+      { name: '2. 橫盤震盪', shortName: '橫盤震盪', mkt: 0.02, defEff: 0.02, gridEff: 0.14, desc: '區間來回洗盤，蛛網反覆收割價差，顯著勝出死抱。' },
+      { name: '3. 假回檔V轉', shortName: '假回檔V轉', mkt: 0.08, defEff: 0.03, gridEff: 0.11, desc: '急跌後快速反彈，靠防賣飛逃生門 (H\'×98.5%) 及時接回。' },
+      { name: '4. 中期修正', shortName: '中期修正', mkt: -0.18, defEff: -0.07, gridEff: -0.10, desc: '波段修正 18%，三批防禦減碼大幅收斂虧損並備妥銀彈。' },
+      { name: '5. 升息熊市', shortName: '升息熊市', mkt: -0.28, defEff: -0.08, gridEff: -0.16, desc: '空頭緩跌環境，防禦現金池有效保護總淨值。' },
+      { name: '6. 極端股災', shortName: '極端股災', mkt: -0.45, defEff: -0.11, gridEff: -0.28, desc: '系統性崩盤 45%，分艙紀律避免腰斬並保留低檔大買籌碼。' },
+    ];
+
+    return defs.map(d => {
+      const bhRet = stockW * d.mkt;
+      const stratRet = coreW * d.mkt + defW * d.defEff + gridW * d.gridEff + cashW * 0.01;
+      return {
+        ...d,
+        bhRet,
+        stratRet,
+        excess: stratRet - bhRet,
+        bhNav: Math.round(baseEq * (1 + bhRet)),
+        stratNav: Math.round(baseEq * (1 + stratRet)),
+      };
+    });
+  }
+
+  // =========================================================================
+  // PART B: LOAN x CBC x DIVIDEND CLASH x TAX ENGINE (loan_dashboard)
+  // =========================================================================
+
+  function parseYMD(str) {
+    const m = String(str || '').match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (!m) return { y: 2026, m: 12, d: 25 };
+    return { y: parseInt(m[1], 10), m: parseInt(m[2], 10), d: parseInt(m[3], 10) };
+  }
+
+  function daysInMonth(y, m) {
+    return new Date(y, m, 0).getDate();
+  }
+
+  function pmt(r, nper, pv) {
+    if (nper <= 0 || pv <= 0) return 0;
+    if (r === 0) return pv / nper;
+    const f = Math.pow(1 + r, nper);
+    return (pv * (r * f)) / (f - 1);
+  }
+
+  function remainingPrincipal(pv, r, nAmort, k) {
+    if (k <= 0) return pv;
+    if (k >= nAmort) return 0;
+    if (r === 0) return Math.max(0, pv * (1 - k / nAmort));
+    const fk = Math.pow(1 + r, k);
+    const p = pmt(r, nAmort, pv);
+    return Math.max(0, pv * fk - (p * (fk - 1)) / r);
+  }
+
+  function calcNextPayDate(baseYmd, payDay) {
+    const maxCur = daysInMonth(baseYmd.y, baseYmd.m);
+    const dCur = Math.min(payDay, maxCur);
+    if (baseYmd.d < dCur) {
+      return `${baseYmd.y}-${String(baseYmd.m).padStart(2, '0')}-${String(dCur).padStart(2, '0')}`;
+    }
+    const ny = baseYmd.m === 12 ? baseYmd.y + 1 : baseYmd.y;
+    const nm = baseYmd.m === 12 ? 1 : baseYmd.m + 1;
+    const dNext = Math.min(payDay, daysInMonth(ny, nm));
+    return `${ny}-${String(nm).padStart(2, '0')}-${String(dNext).padStart(2, '0')}`;
+  }
+
+  function getRateAdjustments(loanParams, cbcRecords) {
+    const effSteps = (cbcRecords || []).reduce((acc, r) => acc + (r.apply === '是' ? (Number(r.steps) || 0) : 0), 0);
+    const effRatePct = effSteps * 0.25;
+    const stressSteps = Number(loanParams.stressSteps) || 0;
+    const stressRatePct = stressSteps * 0.25;
+    return {
+      effSteps,
+      effRatePct,
+      stressSteps,
+      stressRatePct,
+      totalFloatAdjPct: effRatePct + stressRatePct,
+    };
+  }
+
+  function computeSingleLoanSnapshot(loan, baseDateStr, totalFloatAdjPct) {
+    const isFloat = String(loan.rateType || '').includes('機動');
+    const effRate = Math.max(0, (Number(loan.origRate) || 0) + (isFloat ? totalFloatAdjPct : 0));
+    const rOrig = (Number(loan.origRate) || 0) / 100 / 12;
+    const rEff = effRate / 100 / 12;
+    const amt = Math.max(0, Number(loan.amount) || 0);
+    const totalP = Math.max(1, parseInt(loan.totalPeriods, 10) || 120);
+    const grace = Math.max(0, Math.min(totalP - 1, parseInt(loan.grace, 10) || 0));
+    const payDay = Math.max(1, Math.min(31, parseInt(loan.payDay, 10) || 15));
+
+    const base = parseYMD(baseDateStr);
+    const start = parseYMD(loan.startDate);
+    const baseNum = base.y * 10000 + base.m * 100 + base.d;
+    const startNum = start.y * 10000 + start.m * 100 + start.d;
+
+    let paid = 0;
+    let status = '正常攤還';
+    if (baseNum < startNum) {
+      paid = 0;
+      status = '尚未起息';
+    } else {
+      const diffM = (base.y - start.y) * 12 + (base.m - start.m) - (base.d < payDay ? 1 : 0);
+      paid = Math.max(0, Math.min(totalP, diffM));
+    }
+
+    const rem = Math.max(0, totalP - paid);
+    const nAmort = Math.max(1, totalP - grace);
+
+    let monthly = 0;
+    let bal = 0;
+    let postGrace = 0;
+    let totalRem = 0;
+
+    if (loan.type === '理財型房貸') {
+      monthly = Math.round(amt * rEff);
+      bal = amt;
+      postGrace = monthly;
+      totalRem = Math.round(amt + rem * monthly);
+      status = baseNum < startNum ? '尚未起息' : '隨借隨還 (繳息)';
+    } else if (rem === 0) {
+      monthly = 0;
+      bal = 0;
+      postGrace = 0;
+      totalRem = 0;
+      status = '已清償';
+    } else if (paid < grace) {
+      monthly = Math.round(amt * rEff);
+      bal = amt;
+      postGrace = Math.round(pmt(rEff, nAmort, amt));
+      totalRem = Math.round((grace - paid) * monthly + nAmort * postGrace);
+      status = `寬限期中 (餘${grace - paid}月)`;
+    } else {
+      const kAmort = paid - grace;
+      bal = Math.round(remainingPrincipal(amt, rOrig, nAmort, kAmort));
+      if (Math.abs(rEff - rOrig) < 1e-10) {
+        monthly = Math.round(pmt(rOrig, nAmort, amt));
+      } else {
+        monthly = Math.round(pmt(rEff, rem, bal));
+      }
+      postGrace = monthly;
+      totalRem = Math.round(rem * monthly);
+      status = '本息攤還中';
+    }
+
+    const nextPayDate = rem > 0 ? calcNextPayDate(base, payDay) : '—';
+    const dailyInterest = Math.round((bal * (effRate / 100)) / 365);
+
+    return {
+      ...loan,
+      isFloat,
+      effRate,
+      paid,
+      rem,
+      nAmort,
+      monthly,
+      bal,
+      postGrace,
+      totalRem,
+      status,
+      nextPayDate,
+      dailyInterest,
+    };
+  }
+
+  function computeLoanPaymentForMonth(loan, targetY, targetM, totalFloatAdjPct) {
+    if (!loan.enabled || !(Number(loan.amount) > 0)) {
+      return { pay: 0, graceEndedThisMonth: false, status: 'disabled' };
+    }
+    const start = parseYMD(loan.startDate);
+    const diffMonths = (targetY - start.y) * 12 + (targetM - start.m);
+    if (diffMonths < 1) return { pay: 0, graceEndedThisMonth: false, status: 'not_started' };
+
+    const isFloat = String(loan.rateType || '').includes('機動');
+    const effRate = Math.max(0, (Number(loan.origRate) || 0) + (isFloat ? totalFloatAdjPct : 0));
+    const rOrig = (Number(loan.origRate) || 0) / 100 / 12;
+    const rEff = effRate / 100 / 12;
+    const amt = Number(loan.amount) || 0;
+    const totalP = Math.max(1, parseInt(loan.totalPeriods, 10) || 120);
+    const grace = Math.max(0, Math.min(totalP - 1, parseInt(loan.grace, 10) || 0));
+
+    if (loan.type === '理財型房貸') {
+      return { pay: Math.round(amt * rEff), graceEndedThisMonth: false, status: 'revolving' };
+    }
+
+    const periodIdx = diffMonths;
+    if (periodIdx > totalP) return { pay: 0, graceEndedThisMonth: false, status: 'done' };
+    if (periodIdx <= grace) return { pay: Math.round(amt * rEff), graceEndedThisMonth: false, status: 'grace' };
+
+    const nAmort = Math.max(1, totalP - grace);
+    const graceEndedThisMonth = grace > 0 && periodIdx === grace + 1;
+    let pay;
+    if (Math.abs(rEff - rOrig) < 1e-10) {
+      pay = Math.round(pmt(rOrig, nAmort, amt));
+    } else {
+      const kPrior = periodIdx - 1 - grace;
+      const balAtStart = remainingPrincipal(amt, rOrig, nAmort, kPrior);
+      const remPeriods = totalP - (periodIdx - 1);
+      pay = Math.round(pmt(rEff, remPeriods, balAtStart));
+    }
+    return { pay, graceEndedThisMonth, status: 'amort' };
+  }
+
+  function computeDividendsAndTax(dividendConfig) {
+    const cfg = dividendConfig || {};
+    const etfs = cfg.etfs || [];
+    const postTarget = etfs.find(e => e.code === cfg.postSwapTargetCode) || etfs[0] || { code: '00406A', divPerShare: 0.138 };
+    const postLots = Math.max(0, Number(cfg.postSwapLots406A) || 0);
+    const postMonthly = Math.round(postLots * 1000 * (Number(postTarget.divPerShare) || 0));
+
+    const c54 = Math.max(0, Math.min(1, (Number(cfg.c54RatioPct) || 50) / 100));
+    const taxRate = Math.max(0, Math.min(0.4, (Number(cfg.taxRatePct) || 5) / 100));
+
+    const calcSingleNhi = amt => (amt * c54 >= 20000 ? Math.round(amt * c54 * 0.0211) : 0);
+
+    // Jan double-bonus from old holdings marked isJanOldBonus
+    let janOldBonus = 0;
+    let janOldBonusNhi = 0;
+    const janOldBonusItems = [];
+    etfs.forEach(e => {
+      if (e.isJanOldBonus && e.lots > 0 && e.divPerShare > 0) {
+        const pay = Math.round(e.lots * 1000 * e.divPerShare);
+        janOldBonus += pay;
+        janOldBonusNhi += calcSingleNhi(pay);
+        janOldBonusItems.push({ code: e.code, amount: pay });
+      }
+    });
+
+    const monthlyPostNhi = calcSingleNhi(postMonthly);
+
+    // 12-month matrix
+    const months = [];
+    let preAnnual = 0;
+    let postNormalAnnual = 0;
+    let postActualAnnual = 0;
+    let preNhiAnnual = 0;
+    let postNormalNhiAnnual = 0;
+    let postActualNhiAnnual = 0;
+
+    for (let m = 1; m <= 12; m++) {
+      const perEtf = {};
+      let preSum = 0;
+      let preNhi = 0;
+      etfs.forEach(e => {
+        const pays = Array.isArray(e.months) && e.months.includes(m);
+        const amt = pays ? Math.round((Number(e.lots) || 0) * 1000 * (Number(e.divPerShare) || 0)) : 0;
+        perEtf[e.code] = amt;
+        preSum += amt;
+        if (amt > 0) preNhi += calcSingleNhi(amt);
+      });
+
+      const postNormal = postMonthly;
+      const bonus = m === 1 && cfg.includeJanDoubleBonus ? janOldBonus : 0;
+      const bonusNhi = m === 1 && cfg.includeJanDoubleBonus ? janOldBonusNhi : 0;
+      const postActual = postNormal + bonus;
+      const postActualNhi = monthlyPostNhi + bonusNhi;
+
+      preAnnual += preSum;
+      postNormalAnnual += postNormal;
+      postActualAnnual += postActual;
+      preNhiAnnual += preNhi;
+      postNormalNhiAnnual += monthlyPostNhi;
+      postActualNhiAnnual += postActualNhi;
+
+      months.push({
+        month: m,
+        perEtf,
+        preSum,
+        preNhi,
+        postNormal,
+        postNormalNhi: monthlyPostNhi,
+        postActual,
+        postActualNhi,
+        bonus,
+        diff: postNormal - preSum,
+      });
+    }
+
+    const preMin = Math.min(...months.map(x => x.preSum));
+    const preMax = Math.max(...months.map(x => x.preSum));
+
+    function makeTaxRow(label, totalDiv, nhi, rateUsed, note) {
+      const taxable54C = Math.round(totalDiv * c54);
+      const credit85 = Math.min(80000, Math.round(taxable54C * 0.085));
+      const incomeTax = Math.round(taxable54C * rateUsed);
+      const netRefund = credit85 - incomeTax - nhi;
+      const hitCap = Math.round(taxable54C * 0.085) > 80000;
+      return { label, totalDiv, taxable54C, credit85, incomeTax, nhi, netRefund, hitCap, note };
+    }
+
+    const combinedDiv = (cfg.includeJanDoubleBonus ? janOldBonus : 0) + postNormalAnnual;
+    const combinedNhi = (cfg.includeJanDoubleBonus ? janOldBonusNhi : 0) + postNormalNhiAnnual;
+
+    const taxRows = [
+      makeTaxRow(
+        '① 12月舊倉除息 (2027/01發)',
+        cfg.includeJanDoubleBonus ? janOldBonus : 0,
+        cfg.includeJanDoubleBonus ? janOldBonusNhi : 0,
+        taxRate,
+        cfg.includeJanDoubleBonus ? `含 ${janOldBonusItems.map(x => x.code).join('+')}` : '已關閉雙領舊息'
+      ),
+      makeTaxRow(
+        `② 2027全年 ${postTarget.code} 月配 (常態)`,
+        postNormalAnnual,
+        postNormalNhiAnnual,
+        taxRate,
+        monthlyPostNhi > 0 ? '單筆54C≥2萬須繳二代健保' : '單月54C未達2萬免二代健保'
+      ),
+      makeTaxRow(
+        '★ 2027 年度報稅合計 (①+②)',
+        combinedDiv,
+        combinedNhi,
+        taxRate,
+        `依目前邊際稅率 ${Math.round(taxRate * 100)}% 試算`
+      ),
+      makeTaxRow(
+        '對照：若 2027 為 0% 免稅級距',
+        combinedDiv,
+        combinedNhi,
+        0,
+        '全額享受 8.5% 退稅紅利'
+      ),
+      makeTaxRow(
+        '對照：若 2027 升至 12% 稅率',
+        combinedDiv,
+        combinedNhi,
+        0.12,
+        '稅率高於 8.5%，呈現淨補稅'
+      ),
+    ];
+
+    return {
+      postTarget,
+      postMonthly,
+      janOldBonus,
+      janOldBonusNhi,
+      janOldBonusItems,
+      months,
+      preAnnual,
+      preMonthlyAvg: Math.round(preAnnual / 12),
+      preMin,
+      preMax,
+      postNormalAnnual,
+      postNormalMonthlyAvg: postMonthly,
+      postActualAnnual,
+      postActualMonthlyAvg: Math.round(postActualAnnual / 12),
+      preNhiAnnual,
+      postNormalNhiAnnual,
+      postActualNhiAnnual,
+      taxRows,
+    };
+  }
+
+  function computeLoans(state, divResult) {
+    const rateAdj = getRateAdjustments(state.loanParams, state.cbcRecords);
+    const items = (state.loans || []).map(l =>
+      computeSingleLoanSnapshot(l, state.loanParams.baseDate, rateAdj.totalFloatAdjPct)
+    );
+
+    const active = items.filter(x => x.enabled);
+    const pausedCount = items.length - active.length;
+    const floatCount = active.filter(x => x.isFloat).length;
+    const fixedCount = active.length - floatCount;
+
+    const totals = {
+      activeCount: active.length,
+      pausedCount,
+      floatCount,
+      fixedCount,
+      amount: 0,
+      bal: 0,
+      totalRem: 0,
+      monthly: 0,
+      postGrace: 0,
+      floatingBal: 0,
+      fixedBal: 0,
+      weightedRateSum: 0,
+    };
+
+    const byTypeMap = {
+      '一般房貸': { type: '一般房貸', count: 0, amount: 0, bal: 0, totalRem: 0, monthly: 0, postGrace: 0, wrSum: 0 },
+      '理財型房貸': { type: '理財型房貸', count: 0, amount: 0, bal: 0, totalRem: 0, monthly: 0, postGrace: 0, wrSum: 0 },
+      '信用貸款': { type: '信用貸款', count: 0, amount: 0, bal: 0, totalRem: 0, monthly: 0, postGrace: 0, wrSum: 0 },
+    };
+
+    active.forEach(x => {
+      totals.amount += x.amount;
+      totals.bal += x.bal;
+      totals.totalRem += x.totalRem;
+      totals.monthly += x.monthly;
+      totals.postGrace += x.postGrace;
+      totals.weightedRateSum += x.bal * x.effRate;
+      if (x.isFloat) totals.floatingBal += x.bal;
+      else totals.fixedBal += x.bal;
+
+      const g = byTypeMap[x.type] || byTypeMap['一般房貸'];
+      g.count++;
+      g.amount += x.amount;
+      g.bal += x.bal;
+      g.totalRem += x.totalRem;
+      g.monthly += x.monthly;
+      g.postGrace += x.postGrace;
+      g.wrSum += x.bal * x.effRate;
+    });
+
+    totals.weightedRate = totals.bal > 0 ? totals.weightedRateSum / totals.bal : 0;
+    totals.repaidPrincipal = Math.max(0, totals.amount - totals.bal);
+    totals.remInterest = Math.max(0, totals.totalRem - totals.bal);
+    totals.postGraceDiff = totals.postGrace - totals.monthly;
+
+    const byType = Object.values(byTypeMap).map(g => ({
+      ...g,
+      weightedRate: g.bal > 0 ? g.wrSum / g.bal : 0,
+      monthlyShare: totals.monthly > 0 ? (g.monthly / totals.monthly) * 100 : 0,
+      balShare: totals.bal > 0 ? (g.bal / totals.bal) * 100 : 0,
+    }));
+
+    // Selected monthly dividend for KPI coverage
+    let kpiMonthlyDiv = Number(state.loanParams.monthlyDividend) || 0;
+    const src = state.loanParams.kpiDivSource;
+    if (src === 'postNormal') kpiMonthlyDiv = divResult.postNormalMonthlyAvg;
+    else if (src === 'postActual') kpiMonthlyDiv = divResult.postActualMonthlyAvg;
+    else if (src === 'preAvg') kpiMonthlyDiv = divResult.preMonthlyAvg;
+
+    const coveragePct = totals.monthly > 0 ? (kpiMonthlyDiv / totals.monthly) * 100 : 0;
+    const postGraceCoveragePct = totals.postGrace > 0 ? (kpiMonthlyDiv / totals.postGrace) * 100 : 0;
+    const monthlyNetFlow = kpiMonthlyDiv - totals.monthly;
+
+    // 7-Scenario Sensitivity Table (-2碼 .. +2碼)
+    const scenarios = [-2, -1, -0.5, 0, 0.5, 1, 2].map(steps => {
+      const bpsPct = steps * 0.25;
+      const deltaMonthly = Math.round((totals.floatingBal * (bpsPct / 100)) / 12);
+      const estMonthly = Math.max(0, totals.monthly + deltaMonthly);
+      const cov = estMonthly > 0 ? (kpiMonthlyDiv / estMonthly) * 100 : 0;
+      const label = steps === 0 ? '0 碼 (維持現狀)' : `${steps > 0 ? '+' : ''}${steps === 0.5 ? '半' : steps === -0.5 ? '-半' : steps} 碼 (${bpsPct > 0 ? '+' : ''}${(bpsPct * 100).toFixed(1)} bps)`;
+      return { steps, bpsPct, label, deltaMonthly, deltaAnnual: deltaMonthly * 12, estMonthly, cov };
+    });
+
+    return {
+      rateAdj,
+      items,
+      totals,
+      byType,
+      kpiMonthlyDiv,
+      coveragePct,
+      postGraceCoveragePct,
+      monthlyNetFlow,
+      scenarios,
+    };
+  }
+
+  function computeCashflowClash(state, divResult, loanResult) {
+    const cfg = state.dividendConfig;
+    const year = parseInt(cfg.clashYear, 10) || 2027;
+    const mode = cfg.clashMode || 'postActual';
+    const deductNhi = Boolean(cfg.deductNhiInClash);
+    const initialPool = Number(cfg.initialPool) || 0;
+    const lv2Threshold = Number(cfg.lv2Threshold) || 550000;
+    const totalFloatAdjPct = loanResult.rateAdj.totalFloatAdjPct;
+
+    let runningPool = initialPool;
+    let firstLv2Month = initialPool >= lv2Threshold ? 0 : null;
+
+    let annualGrossDiv = 0;
+    let annualNhi = 0;
+    let annualNetDiv = 0;
+    let annualHome = 0;
+    let annualRevolve = 0;
+    let annualCredit = 0;
+    let annualLoan = 0;
+    let deficitMonths = 0;
+    const graceEndEvents = [];
+
+    const months = [];
+    for (let m = 1; m <= 12; m++) {
+      const dm = divResult.months[m - 1];
+      let grossDiv = dm.postNormal;
+      let estNhi = dm.postNormalNhi;
+      let hasJanBonus = false;
+
+      if (mode === 'postActual') {
+        if (year === 2027 && m === 1 && cfg.includeJanDoubleBonus && dm.bonus > 0) {
+          grossDiv = dm.postActual;
+          estNhi = dm.postActualNhi;
+          hasJanBonus = true;
+        }
+      } else if (mode === 'preSwap') {
+        grossDiv = dm.preSum;
+        estNhi = dm.preNhi;
+      }
+
+      const netDiv = deductNhi ? Math.max(0, grossDiv - estNhi) : grossDiv;
+
+      let payHome = 0;
+      let payRevolve = 0;
+      let payCredit = 0;
+      const graceEndedLoans = [];
+
+      (state.loans || []).forEach(l => {
+        const res = computeLoanPaymentForMonth(l, year, m, totalFloatAdjPct);
+        if (l.type === '一般房貸') payHome += res.pay;
+        else if (l.type === '理財型房貸') payRevolve += res.pay;
+        else payCredit += res.pay;
+        if (res.graceEndedThisMonth) {
+          graceEndedLoans.push(l.id);
+          graceEndEvents.push(`${year}/${String(m).padStart(2, '0')} ${l.id} ${l.name}`);
+        }
+      });
+
+      const totalLoanPay = payHome + payRevolve + payCredit;
+      const netCash = netDiv - totalLoanPay;
+      const covPct = totalLoanPay > 0 ? (netDiv / totalLoanPay) * 100 : 0;
+      runningPool += netCash;
+      if (firstLv2Month === null && runningPool >= lv2Threshold) firstLv2Month = m;
+      if (netCash < 0) deficitMonths++;
+
+      annualGrossDiv += grossDiv;
+      annualNhi += estNhi;
+      annualNetDiv += netDiv;
+      annualHome += payHome;
+      annualRevolve += payRevolve;
+      annualCredit += payCredit;
+      annualLoan += totalLoanPay;
+
+      const badges = [];
+      if (hasJanBonus) badges.push({ text: '💰 雙領12月舊息', cls: 'badge-brand' });
+      if (graceEndedLoans.length) badges.push({ text: `⚠️ ${graceEndedLoans.join(',')}寬限期滿`, cls: 'badge-warn' });
+      if (netCash < 0) badges.push({ text: '🔴 當月缺口', cls: 'badge-danger' });
+      else if (covPct >= 120) badges.push({ text: '✅ 充裕覆蓋', cls: 'badge-ok' });
+      else badges.push({ text: '✓ 正向結餘', cls: 'badge-ok' });
+
+      months.push({
+        ym: `${year}/${String(m).padStart(2, '0')}`,
+        month: m,
+        grossDiv,
+        estNhi,
+        netDiv,
+        payHome,
+        payRevolve,
+        payCredit,
+        totalLoanPay,
+        netCash,
+        covPct,
+        runningPool,
+        hasJanBonus,
+        graceEndedLoans,
+        badges,
+      });
+    }
+
+    const annualNetCash = annualNetDiv - annualLoan;
+    const annualCovPct = annualLoan > 0 ? (annualNetDiv / annualLoan) * 100 : 0;
+
+    return {
+      year,
+      mode,
+      deductNhi,
+      initialPool,
+      lv2Threshold,
+      months,
+      annualGrossDiv,
+      annualNhi,
+      annualNetDiv,
+      annualHome,
+      annualRevolve,
+      annualCredit,
+      annualLoan,
+      annualNetCash,
+      annualCovPct,
+      endingPool: runningPool,
+      deficitMonths,
+      firstLv2Month,
+      graceEndEvents,
+    };
+  }
+
+  function buildAmortizationSchedule(loanSnap) {
+    const rows = [];
+    const amt = loanSnap.amount;
+    const r = loanSnap.effRate / 100 / 12;
+    const totalP = loanSnap.totalPeriods;
+    const grace = loanSnap.grace;
+    const nAmort = Math.max(1, totalP - grace);
+    const start = parseYMD(loanSnap.startDate);
+
+    if (loanSnap.type === '理財型房貸') {
+      const mInt = Math.round(amt * r);
+      return {
+        isRevolving: true,
+        dailyInterest: loanSnap.dailyInterest,
+        monthlyInterest: mInt,
+        annualInterest: mInt * 12,
+        rows: [],
+      };
+    }
+
+    const amortPay = pmt(r, nAmort, amt);
+    let bal = amt;
+
+    for (let p = 1; p <= totalP; p++) {
+      const totalM = start.y * 12 + (start.m - 1) + p;
+      const y = Math.floor(totalM / 12);
+      const m = (totalM % 12) + 1;
+      const d = Math.min(loanSnap.payDay, daysInMonth(y, m));
+      const dateStr = `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+
+      const interest = bal * r;
+      let principal = 0;
+      let payment = interest;
+      if (p > grace) {
+        payment = p === totalP ? bal + interest : amortPay;
+        principal = Math.max(0, Math.min(bal, payment - interest));
+      }
+      bal = Math.max(0, bal - principal);
+
+      rows.push({
+        period: p,
+        date: dateStr,
+        isGrace: p <= grace,
+        isPaid: p <= loanSnap.paid,
+        isNext: p === loanSnap.paid + 1,
+        payment: Math.round(payment),
+        principal: Math.round(principal),
+        interest: Math.round(interest),
+        balance: Math.round(bal),
+      });
+    }
+    return { isRevolving: false, rows };
+  }
+
+  function computeRefiComparison(selectedLoans, newLoansDraft, refiCost, baseDate, totalFloatAdjPct) {
+    const oldSnaps = selectedLoans.map(l => computeSingleLoanSnapshot(l, baseDate, totalFloatAdjPct));
+    const newSnaps = newLoansDraft.map(l => computeSingleLoanSnapshot(l, baseDate, totalFloatAdjPct));
+
+    const sum = arr => ({
+      bal: arr.reduce((a, b) => a + b.bal, 0),
+      monthly: arr.reduce((a, b) => a + b.monthly, 0),
+      postGrace: arr.reduce((a, b) => a + b.postGrace, 0),
+      firstInt: arr.reduce((a, b) => a + (b.bal * (b.effRate / 100)) / 12, 0),
+      wrSum: arr.reduce((a, b) => a + b.bal * b.effRate, 0),
+    });
+    const o = sum(oldSnaps);
+    const n = sum(newSnaps);
+    const oldWRate = o.bal > 0 ? o.wrSum / o.bal : 0;
+    const newWRate = n.bal > 0 ? n.wrSum / n.bal : 0;
+    const dMonthly = n.monthly - o.monthly;
+    const dPostGrace = n.postGrace - o.postGrace;
+    const dInt = Math.round(n.firstInt - o.firstInt);
+    const dBps = (newWRate - oldWRate) * 100;
+    const paybackMonths = refiCost > 0 && dInt < 0 ? Math.ceil(refiCost / Math.abs(dInt)) : null;
+
+    return { o, n, oldWRate, newWRate, dMonthly, dPostGrace, dInt, dBps, paybackMonths };
+  }
+
+  return {
+    // Stock
+    getTwTickSize,
+    roundToTwTick,
+    fmtPrice,
+    calcAdjustedHigh,
+    calcUnrealized,
+    getDrawdownPct,
+    getTierShares,
+    getDefenseTranches,
+    getReentryPaths,
+    getStockSignal,
+    calcSpiderwebMetrics,
+    smartAllocateStock,
+    buildBrokerTexts,
+    calcStockLedgerSummary,
+    calcPortfolioSummary,
+    getStressScenariosData,
+    // Loan & Clash
+    parseYMD,
+    pmt,
+    remainingPrincipal,
+    getRateAdjustments,
+    computeSingleLoanSnapshot,
+    computeLoanPaymentForMonth,
+    computeDividendsAndTax,
+    computeLoans,
+    computeCashflowClash,
+    buildAmortizationSchedule,
+    computeRefiComparison,
+  };
+})();

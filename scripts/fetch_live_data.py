@@ -1,0 +1,603 @@
+#!/usr/bin/env python3
+"""
+Fetches real-time / latest Taiwan stock & ETF quotes, technicals (MA20, 60-day 3M high),
+cash dividend history, splits, upcoming ex-dividends, and Central Bank (CBC) policy rates
+& press releases.
+
+Outputs:
+  - data/live-snapshot.json  (rich data for tracked symbols + TAIEX + CBC rates & news)
+  - data/tw-all-quotes.json  (compact lookup for all TWSE + TPEx listed stocks/ETFs)
+"""
+
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+TZ_TAIPEI = timezone(timedelta(hours=8))
+NOW_TPE = datetime.now(TZ_TAIPEI)
+
+TRACKED_SYMBOLS = [
+    # Stock War Room default holdings
+    "0050", "0052", "00981A", "009815", "00662", "2330", "00878",
+    # Loan x Dividend default ETFs
+    "00406A", "00929", "00919", "00918", "00927", "006208", "00923",
+    # Popular quick-pick / reference symbols
+    "009816", "0056", "00713", "00915", "00940", "00757", "00687B", "00937B",
+    "2317", "2454", "2308", "2881", "2882",
+]
+
+HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/html, */*",
+    "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+}
+
+
+def http_get(url, timeout=12):
+    req = urllib.request.Request(url, headers=HEADERS)
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return resp.read().decode("utf-8", errors="ignore")
+
+
+def http_get_json(url, timeout=12):
+    return json.loads(http_get(url, timeout=timeout))
+
+
+def parse_float(val):
+    if val is None:
+        return None
+    s = str(val).replace(",", "").strip()
+    if not s or s in ("-", "--", "---", "N/A", "null"):
+        return None
+    try:
+        v = float(s)
+        return v if v == v else None
+    except ValueError:
+        return None
+
+
+def roc_to_iso(date_str):
+    if not date_str:
+        return ""
+    s = str(date_str).strip().replace(".", "/").replace("-", "/")
+    # Handle 7-digit ROC like 1151225
+    m7 = re.match(r"^(\d{3})(\d{2})(\d{2})$", s)
+    if m7:
+        y = int(m7.group(1)) + 1911
+        return f"{y:04d}-{int(m7.group(2)):02d}-{int(m7.group(3)):02d}"
+    m8 = re.match(r"^(\d{4})(\d{2})(\d{2})$", s)
+    if m8:
+        return f"{int(m8.group(1)):04d}-{int(m8.group(2)):02d}-{int(m8.group(3)):02d}"
+    m = re.match(r"^(\d{2,4})[/年](\d{1,2})[/月](\d{1,2})", s)
+    if m:
+        y = int(m.group(1))
+        if y < 1911:
+            y += 1911
+        return f"{y:04d}-{int(m.group(2)):02d}-{int(m.group(3)):02d}"
+    return ""
+
+
+def fetch_twse_tpex_all():
+    """Fetch complete TWSE + TPEx close quotes map."""
+    all_quotes = {}
+    # 1. TWSE STOCK_DAY_ALL
+    try:
+        rows = http_get_json("https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL", timeout=15)
+        for r in rows:
+            code = str(r.get("Code", "")).strip()
+            name = str(r.get("Name", "")).strip()
+            close = parse_float(r.get("ClosingPrice"))
+            chg = parse_float(r.get("Change"))
+            if code and close and close > 0:
+                prev = round(close - chg, 4) if chg is not None else close
+                all_quotes[code] = [name, "上市", round(close, 4), round(prev, 4)]
+        print(f"[TWSE ALL] loaded {len(all_quotes)} tickers")
+    except Exception as e:
+        print(f"[TWSE ALL] error: {e}")
+
+    # 2. TPEx daily close
+    tpex_count = 0
+    try:
+        rows = http_get_json("https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes", timeout=15)
+        for r in rows:
+            code = str(r.get("SecuritiesCompanyCode", "")).strip()
+            name = str(r.get("CompanyName", "")).strip()
+            close = parse_float(r.get("Close"))
+            chg = parse_float(r.get("Change"))
+            if code and close and close > 0 and code not in all_quotes:
+                prev = round(close - chg, 4) if chg is not None else close
+                all_quotes[code] = [name, "上櫃", round(close, 4), round(prev, 4)]
+                tpex_count += 1
+        print(f"[TPEx ALL] loaded {tpex_count} tickers")
+    except Exception as e:
+        print(f"[TPEx ALL] error: {e}")
+
+    return all_quotes
+
+
+def fetch_twse_mis(symbols, all_quotes):
+    """Fetch real-time quotes from TWSE MIS including TAIEX."""
+    mis_map = {}
+    taiex = None
+    channels = ["tse_t00.tw"]
+    for c in symbols:
+        mkt = all_quotes.get(c, [None, None])[1]
+        if mkt == "上櫃":
+            channels.append(f"otc_{c}.tw")
+        elif mkt == "上市":
+            channels.append(f"tse_{c}.tw")
+        else:
+            channels.append(f"tse_{c}.tw")
+            channels.append(f"otc_{c}.tw")
+
+    # Query in chunks of 25 channels
+    for i in range(0, len(channels), 25):
+        chunk = "|".join(channels[i:i + 25])
+        url = f"https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch={urllib.parse.quote(chunk)}&json=1&delay=0&_={int(time.time()*1000)}"
+        try:
+            data = http_get_json(url, timeout=10)
+            for row in data.get("msgArray", []):
+                code = str(row.get("c", "")).strip()
+                if not code:
+                    continue
+                z = parse_float(row.get("z"))
+                y = parse_float(row.get("y"))
+                # fallback best bid / best ask
+                b_raw = str(row.get("b", "")).split("_")[0]
+                a_raw = str(row.get("a", "")).split("_")[0]
+                b = parse_float(b_raw)
+                a = parse_float(a_raw)
+                price = z if (z and z > 0) else (b if (b and b > 0) else (a if (a and a > 0) else y))
+                if not price or price <= 0:
+                    continue
+                name = str(row.get("n", "")).strip()
+                ex = "上櫃" if row.get("ex") == "otc" else "上市"
+                is_live_trade = bool(z and z > 0)
+                trade_time = str(row.get("t", "")).strip()
+                trade_date = str(row.get("d", "")).strip()
+                if code == "t00":
+                    chg = round(price - y, 2) if y else 0
+                    chg_pct = round((chg / y) * 100, 2) if y else 0
+                    taiex = {
+                        "price": round(price, 2),
+                        "prevClose": round(y, 2) if y else round(price, 2),
+                        "change": chg,
+                        "changePct": chg_pct,
+                        "time": trade_time,
+                        "date": trade_date,
+                    }
+                    continue
+                mis_map[code] = {
+                    "code": code,
+                    "name": name,
+                    "market": ex,
+                    "price": round(price, 4),
+                    "prevClose": round(y, 4) if y else round(price, 4),
+                    "isLiveTrade": is_live_trade,
+                    "tradeTime": trade_time,
+                    "tradeDate": trade_date,
+                }
+        except Exception as e:
+            print(f"[TWSE MIS] chunk error: {e}")
+    print(f"[TWSE MIS] fetched {len(mis_map)} live quotes, TAIEX={taiex['price'] if taiex else 'N/A'}")
+    return mis_map, taiex
+
+
+def fetch_twse_upcoming_dividends():
+    """Fetch upcoming ex-dividends from TWSE OpenAPI TWT48U_ALL."""
+    upcoming = {}
+    try:
+        rows = http_get_json("https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL", timeout=12)
+        for r in rows:
+            code = str(r.get("Code", "")).strip()
+            div = parse_float(r.get("CashDividend") or r.get("CashDividendRatio") or r.get("Dividend"))
+            ex_date = roc_to_iso(r.get("Date") or r.get("ExdividendDate"))
+            if code and div and div > 0 and ex_date:
+                try:
+                    pay_dt = (datetime.strptime(ex_date, "%Y-%m-%d") + timedelta(days=26)).strftime("%Y-%m-%d")
+                except Exception:
+                    pay_dt = ""
+                upcoming.setdefault(code, []).append({
+                    "exDate": ex_date,
+                    "payDate": pay_dt,
+                    "div": round(div, 4),
+                    "source": "TWSE公告",
+                })
+        print(f"[TWSE TWT48U] upcoming ex-divs for {len(upcoming)} tickers")
+    except Exception as e:
+        print(f"[TWSE TWT48U] error: {e}")
+    return upcoming
+
+
+def fetch_yahoo_symbol(code, market):
+    """Fetch Yahoo v8 1y daily chart for accurate 60-day 3M high, 20MA, dividends, splits."""
+    suffixes = [".TWO", ".TW"] if market == "上櫃" else [".TW", ".TWO"]
+    for sfx in suffixes:
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(code + sfx)}?range=1y&interval=1d&events=div,split"
+        try:
+            d = http_get_json(url, timeout=8)
+            res = (d.get("chart") or {}).get("result")
+            if not res:
+                continue
+            r0 = res[0]
+            meta = r0.get("meta") or {}
+            timestamps = r0.get("timestamp") or []
+            quote = ((r0.get("indicators") or {}).get("quote") or [{}])[0]
+            raw_closes = quote.get("close") or []
+            raw_highs = quote.get("high") or []
+
+            events = r0.get("events") or {}
+            # Splits
+            split_ratio = 1.0
+            split_date = ""
+            split_list = sorted((events.get("splits") or {}).values(), key=lambda x: x.get("date", 0))
+            if split_list:
+                sp = split_list[-1]
+                num = parse_float(sp.get("numerator"))
+                den = parse_float(sp.get("denominator"))
+                if num and den and den > 0 and num != den:
+                    split_ratio = round(num / den, 6)
+                    split_date = datetime.fromtimestamp(sp["date"], TZ_TAIPEI).strftime("%Y-%m-%d")
+
+            # Normalize pre-split bars if Yahoo returned unadjusted OHLC prior to a split
+            closes = []
+            highs = []
+            for idx_b, ts in enumerate(timestamps):
+                c_val = raw_closes[idx_b] if idx_b < len(raw_closes) else None
+                h_val = raw_highs[idx_b] if idx_b < len(raw_highs) else None
+                # Check if Yahoo left pre-split values unadjusted by comparing with latest close
+                if c_val is not None and c_val > 0:
+                    closes.append((ts, c_val))
+                if h_val is not None and h_val > 0:
+                    highs.append((ts, h_val))
+
+            latest_close = closes[-1][1] if closes else None
+            adj_closes = []
+            adj_highs = []
+            for ts, val in closes:
+                v = val
+                for sp in split_list:
+                    sp_ts = sp.get("date", 0)
+                    num = parse_float(sp.get("numerator")) or 1
+                    den = parse_float(sp.get("denominator")) or 1
+                    r = num / den
+                    if ts < sp_ts and r > 1.2 and latest_close and v > latest_close * (r * 0.6):
+                        v = v / r
+                adj_closes.append(v)
+            for ts, val in highs:
+                v = val
+                for sp in split_list:
+                    sp_ts = sp.get("date", 0)
+                    num = parse_float(sp.get("numerator")) or 1
+                    den = parse_float(sp.get("denominator")) or 1
+                    r = num / den
+                    if ts < sp_ts and r > 1.2 and latest_close and v > latest_close * (r * 0.6):
+                        v = v / r
+                adj_highs.append(v)
+
+            price = parse_float(meta.get("regularMarketPrice")) or (adj_closes[-1] if adj_closes else None)
+            prev_close = parse_float(meta.get("chartPreviousClose")) or (adj_closes[-2] if len(adj_closes) >= 2 else price)
+            ma20 = round(sum(adj_closes[-20:]) / len(adj_closes[-20:]), 4) if adj_closes else price
+            # Strict 60-trading-day (~3-month) high
+            high3m = round(max(adj_highs[-60:]), 4) if adj_highs else price
+            high1y = round(max(adj_highs), 4) if adj_highs else high3m
+
+            # Dividends
+            divs = []
+            for ev in (events.get("dividends") or {}).values():
+                amt = parse_float(ev.get("amount"))
+                ts = ev.get("date")
+                if amt and amt > 0 and ts:
+                    ex_d = datetime.fromtimestamp(ts, TZ_TAIPEI).strftime("%Y-%m-%d")
+                    pay_d = (datetime.fromtimestamp(ts, TZ_TAIPEI) + timedelta(days=26)).strftime("%Y-%m-%d")
+                    divs.append({"exDate": ex_d, "payDate": pay_d, "div": round(amt, 4), "source": "Yahoo"})
+            divs.sort(key=lambda x: x["exDate"], reverse=True)
+
+            return {
+                "price": round(price, 4) if price else None,
+                "prevClose": round(prev_close, 4) if prev_close else None,
+                "ma20": ma20,
+                "high3m": high3m,
+                "high1y": high1y,
+                "market": "上櫃" if sfx == ".TWO" else "上市",
+                "enName": meta.get("shortName") or meta.get("longName") or "",
+                "dividends": divs,
+                "splitRatio": split_ratio,
+                "splitDate": split_date,
+            }
+        except Exception:
+            continue
+    return None
+
+
+def fetch_finmind_dividends(code):
+    """Fetch accurate cash dividend history with official payment dates from FinMind."""
+    start_date = (NOW_TPE - timedelta(days=740)).strftime("%Y-%m-%d")
+    url = f"https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockDividend&data_id={urllib.parse.quote(code)}&start_date={start_date}"
+    try:
+        d = http_get_json(url, timeout=8)
+        rows = d.get("data") or []
+        out = []
+        for r in rows:
+            amt = (
+                (parse_float(r.get("CashEarningsDistribution")) or 0)
+                + (parse_float(r.get("CashStatutorySurplus")) or 0)
+            )
+            if amt <= 0:
+                amt = parse_float(r.get("CashDividend")) or 0
+            ex_d = str(r.get("CashExDividendTradingDate") or r.get("date") or "").strip()[:10]
+            pay_d = str(r.get("CashDividendPaymentDate") or "").strip()[:10]
+            if amt > 0 and ex_d and re.match(r"^\d{4}-\d{2}-\d{2}$", ex_d):
+                if not pay_d or not re.match(r"^\d{4}-\d{2}-\d{2}$", pay_d):
+                    try:
+                        pay_d = (datetime.strptime(ex_d, "%Y-%m-%d") + timedelta(days=26)).strftime("%Y-%m-%d")
+                    except Exception:
+                        pay_d = ""
+                out.append({
+                    "exDate": ex_d,
+                    "payDate": pay_d,
+                    "div": round(amt, 4),
+                    "source": "FinMind",
+                })
+        out.sort(key=lambda x: x["exDate"], reverse=True)
+        return out
+    except Exception:
+        return []
+
+
+def infer_payout_months(div_history):
+    """Infer payout months carefully without clobbering newly-launched monthly ETFs."""
+    if not div_history:
+        return [], None, None
+    latest_ex = datetime.strptime(div_history[0]["exDate"], "%Y-%m-%d")
+    cutoff = latest_ex - timedelta(days=370)
+    recent = []
+    for r in div_history:
+        try:
+            dt = datetime.strptime(r["exDate"], "%Y-%m-%d")
+            if dt >= cutoff:
+                recent.append(r)
+        except Exception:
+            pass
+    if not recent:
+        recent = div_history[:1]
+
+    latest_div = recent[0]["div"]
+    avg_div = round(sum(r["div"] for r in recent) / len(recent), 4)
+
+    # Check median interval between consecutive ex-dates to detect newly launched monthly ETFs!
+    intervals = []
+    for i in range(len(recent) - 1):
+        try:
+            d1 = datetime.strptime(recent[i]["exDate"], "%Y-%m-%d")
+            d2 = datetime.strptime(recent[i + 1]["exDate"], "%Y-%m-%d")
+            gap = abs((d1 - d2).days)
+            if gap > 5:
+                intervals.append(gap)
+        except Exception:
+            pass
+    median_gap = sorted(intervals)[len(intervals) // 2] if intervals else 999
+
+    months_set = set()
+    for r in recent:
+        dt_str = r.get("payDate") or r.get("exDate")
+        if dt_str and len(dt_str) >= 7:
+            try:
+                months_set.add(int(dt_str[5:7]))
+            except Exception:
+                pass
+
+    if len(recent) >= 9 or (len(recent) >= 3 and median_gap <= 40):
+        months = list(range(1, 13))
+    elif 3 <= len(recent) <= 5 and len(months_set) == 3:
+        rems = {m % 3 for m in months_set}
+        if len(rems) == 1:
+            rem = next(iter(rems))
+            months = sorted([(3 if rem == 0 else rem) + 3 * k for k in range(4)])
+        else:
+            months = sorted(months_set)
+    else:
+        months = sorted(months_set)
+
+    return months, latest_div, avg_div
+
+
+def fetch_cbc_data():
+    """Fetch Central Bank of Taiwan (CBC) policy rates & monetary policy press releases."""
+    history = []
+    news = []
+    try:
+        html = http_get("https://www.cbc.gov.tw/tw/lp-640-1-1-20.html", timeout=12)
+        rows = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.S | re.I)
+        seen_dates = set()
+        for tr in rows:
+            cells = [re.sub(r"<[^>]+>", "", c).strip() for c in re.findall(r"<t[dh][^>]*>(.*?)</t[dh]>", tr, flags=re.S | re.I)]
+            cells = [re.sub(r"\s+", " ", c) for c in cells if c]
+            if len(cells) < 2:
+                continue
+            date_iso = ""
+            nums = []
+            for c in cells:
+                if not date_iso:
+                    d_match = re.search(r"(\d{2,4})[/年.-](\d{1,2})[/月.-](\d{1,2})", c)
+                    if d_match:
+                        date_iso = roc_to_iso(d_match.group(0))
+                        continue
+                # Match integer or decimal rates like '2', '2.125', '4'
+                c_clean = c.replace("%", "").strip()
+                if re.match(r"^\d+(?:\.\d+)?$", c_clean):
+                    v = float(c_clean)
+                    if 0.1 <= v <= 15.0:
+                        nums.append(v)
+            if date_iso and nums and date_iso not in seen_dates:
+                seen_dates.add(date_iso)
+                history.append({
+                    "date": date_iso,
+                    "rate": round(nums[0], 3),
+                    "collateralRate": round(nums[1], 3) if len(nums) > 1 else None,
+                    "shortTermRate": round(nums[2], 3) if len(nums) > 2 else None,
+                })
+        history.sort(key=lambda x: x["date"], reverse=True)
+        for i, item in enumerate(history):
+            if i + 1 < len(history):
+                diff = round(item["rate"] - history[i + 1]["rate"], 4)
+                steps = round(diff / 0.25, 3)
+                item["deltaPct"] = diff
+                item["steps"] = steps
+                if diff > 0:
+                    item["note"] = f"升息 {abs(steps):g} 碼"
+                elif diff < 0:
+                    item["note"] = f"降息 {abs(steps):g} 碼"
+                else:
+                    item["note"] = "維持不變"
+            else:
+                item["deltaPct"] = 0
+                item["steps"] = 0
+                item["note"] = "歷史基準"
+        history = history[:20]
+        print(f"[CBC Rates] parsed {len(history)} records, latest={history[0] if history else 'N/A'}")
+    except Exception as e:
+        print(f"[CBC Rates] error: {e}")
+
+    for news_url in ("https://www.cbc.gov.tw/tw/lp-357-1.html", "https://www.cbc.gov.tw/tw/lp-302-1.html"):
+        if len(news) >= 6:
+            break
+        try:
+            html = http_get(news_url, timeout=12)
+            links = re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', html, flags=re.S | re.I)
+            kw = re.compile(r"(理監事|重貼現率|政策利率|升息|降息|利率決議|貨幣政策|貼放利率)")
+            seen_titles = {n["title"] for n in news}
+            for href, text_raw in links:
+                title = re.sub(r"<[^>]+>", "", text_raw)
+                title = re.sub(r"\s+", " ", title).strip()
+                if not title or len(title) < 6 or not kw.search(title) or title in seen_titles:
+                    continue
+                seen_titles.add(title)
+                full_url = urllib.parse.urljoin("https://www.cbc.gov.tw/tw/", href)
+                dm = re.search(r"(\d{2,4})[/年.-](\d{1,2})[/月.-](\d{1,2})", title)
+                news.append({
+                    "title": title,
+                    "url": full_url,
+                    "date": roc_to_iso(dm.group(0)) if dm else "",
+                })
+                if len(news) >= 6:
+                    break
+        except Exception as e:
+            print(f"[CBC News] error on {news_url}: {e}")
+    print(f"[CBC News] parsed {len(news)} policy press releases")
+
+    return {"history": history, "latestNews": news, "sourceName": "中央銀行官網 (自動排程同步)"}
+
+
+def main():
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    data_dir = os.path.join(root, "data")
+    os.makedirs(data_dir, exist_ok=True)
+
+    all_quotes = fetch_twse_tpex_all()
+    mis_map, taiex = fetch_twse_mis(TRACKED_SYMBOLS, all_quotes)
+    upcoming_divs = fetch_twse_upcoming_dividends()
+    cbc = fetch_cbc_data()
+
+    symbols_data = {}
+    for code in TRACKED_SYMBOLS:
+        q = all_quotes.get(code)
+        mis = mis_map.get(code)
+        mkt = (mis or {}).get("market") or (q[1] if q else "上市")
+        yh = fetch_yahoo_symbol(code, mkt)
+        fm_divs = fetch_finmind_dividends(code)
+
+        # Merge dividends: FinMind + TWSE upcoming + Yahoo fallback, dedup by exDate
+        div_by_ex = {}
+        for d in (yh.get("dividends", []) if yh else []):
+            div_by_ex[d["exDate"]] = d
+        for d in fm_divs:
+            div_by_ex[d["exDate"]] = d  # FinMind has official payDate
+        for d in upcoming_divs.get(code, []):
+            div_by_ex[d["exDate"]] = d  # TWSE upcoming overrides
+        merged_divs = sorted(div_by_ex.values(), key=lambda x: x["exDate"], reverse=True)
+
+        months, latest_div, avg_div = infer_payout_months(merged_divs)
+
+        price = (
+            (mis["price"] if mis and mis.get("isLiveTrade") else None)
+            or (q[2] if q else None)
+            or (mis["price"] if mis else None)
+            or (yh["price"] if yh else None)
+        )
+        prev_close = (
+            (mis["prevClose"] if mis else None)
+            or (q[3] if q else None)
+            or (yh["prevClose"] if yh else None)
+            or price
+        )
+        name = (mis["name"] if mis and mis.get("name") else None) or (q[0] if q else None) or (yh["enName"] if yh else code)
+        final_mkt = (mis["market"] if mis else None) or (q[1] if q else None) or (yh["market"] if yh else "上市")
+        ma20 = (yh["ma20"] if yh and yh.get("ma20") else None) or price
+        high3m = (yh["high3m"] if yh and yh.get("high3m") else None) or price
+        if price and high3m and price > high3m:
+            high3m = price
+
+        est_yield = None
+        if price and price > 0 and latest_div and months:
+            est_yield = round((latest_div * len(months) / price) * 100, 2)
+
+        symbols_data[code] = {
+            "code": code,
+            "name": name,
+            "market": final_mkt,
+            "price": round(price, 4) if price else None,
+            "prevClose": round(prev_close, 4) if prev_close else None,
+            "ma20": round(ma20, 4) if ma20 else None,
+            "high3m": round(high3m, 4) if high3m else None,
+            "splitRatio": yh["splitRatio"] if yh else 1.0,
+            "splitDate": yh["splitDate"] if yh else "",
+            "latestDiv": latest_div if latest_div is not None else 0,
+            "avgDiv": avg_div if avg_div is not None else 0,
+            "lastExDate": merged_divs[0]["exDate"] if merged_divs else "",
+            "lastPayDate": merged_divs[0]["payDate"] if merged_divs else "",
+            "payoutMonths": months,
+            "estYieldPct": est_yield,
+            "divHistory": merged_divs[:8],
+            "source": "TWSE即時" if (mis and mis.get("isLiveTrade")) else ("TWSE/TPEx收盤" if q else "Yahoo"),
+        }
+
+    # Determine market status (Taiwan time Mon-Fri 09:00-13:30)
+    wd = NOW_TPE.weekday()
+    hhmm = NOW_TPE.hour * 100 + NOW_TPE.minute
+    market_open = (wd < 5) and (900 <= hhmm <= 1335)
+
+    snapshot = {
+        "schemaVersion": 1,
+        "updatedAt": NOW_TPE.isoformat(),
+        "updatedAtDisplay": NOW_TPE.strftime("%Y/%m/%d %H:%M:%S"),
+        "tradeDate": NOW_TPE.strftime("%Y-%m-%d"),
+        "marketStatus": "盤中即時" if market_open else "盤後最新收盤",
+        "taiex": taiex,
+        "cbc": cbc,
+        "symbols": symbols_data,
+        "upcomingExDivs": upcoming_divs,
+    }
+
+    snap_path = os.path.join(data_dir, "live-snapshot.json")
+    with open(snap_path, "w", encoding="utf-8") as f:
+        json.dump(snapshot, f, ensure_ascii=False, separators=(",", ":"))
+
+    all_path = os.path.join(data_dir, "tw-all-quotes.json")
+    with open(all_path, "w", encoding="utf-8") as f:
+        json.dump({
+            "updatedAt": NOW_TPE.isoformat(),
+            "count": len(all_quotes),
+            "quotes": all_quotes,
+        }, f, ensure_ascii=False, separators=(",", ":"))
+
+    print(f"Wrote {snap_path} ({os.path.getsize(snap_path)} bytes) and {all_path} ({os.path.getsize(all_path)} bytes)")
+
+
+if __name__ == "__main__":
+    main()

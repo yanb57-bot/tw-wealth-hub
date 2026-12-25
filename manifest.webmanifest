@@ -1,0 +1,56 @@
+{
+  "id": "./",
+  "name": "台股戰情 × 貸款配息總控",
+  "short_name": "台股貸款總控",
+  "description": "整合台股三層分艙與蛛網策略戰情、多筆貸款動態總控、中央銀行即時利率監控與逐月配息對撞現金流之行動優先 PWA。",
+  "lang": "zh-Hant",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f294a",
+  "theme_color": "#0f294a",
+  "categories": ["finance", "productivity"],
+  "icons": [
+    {
+      "src": "./icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "./icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "台股戰情持股",
+      "short_name": "台股",
+      "url": "./index.html?tab=stocks"
+    },
+    {
+      "name": "配息×貸款對撞",
+      "short_name": "對撞",
+      "url": "./index.html?tab=clash"
+    },
+    {
+      "name": "貸款與央行利率",
+      "short_name": "貸款",
+      "url": "./index.html?tab=loans"
+    },
+    {
+      "name": "實戰帳本",
+      "short_name": "帳本",
+      "url": "./index.html?tab=ledger"
+    }
+  ]
+}
