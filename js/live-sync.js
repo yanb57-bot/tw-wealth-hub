@@ -8,6 +8,7 @@
 
 window.LiveSync = (function () {
   let _allQuotesCache = null;
+  let _etf54cCache = null;
   let _finmindInfoCache = null;
   let _lastSnapshot = null;
 
@@ -73,7 +74,7 @@ window.LiveSync = (function () {
   }
 
   // =========================================================================
-  // LAYER 1: Same-Origin Live Snapshot & All-Taiwan Quote Directory
+  // LAYER 1: Same-Origin Live Snapshot, All-Quotes & TWSE Official 54C Directory
   // =========================================================================
   async function fetchLiveSnapshot() {
     try {
@@ -95,6 +96,19 @@ window.LiveSync = (function () {
       const data = await res.json();
       _allQuotesCache = data.quotes || {};
       return _allQuotesCache;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function loadEtf54cDirectory(forceReload = false) {
+    if (_etf54cCache && !forceReload) return _etf54cCache;
+    try {
+      const res = await fetchWithTimeout(`./data/tw-etf-54c.json?t=${Date.now()}`, { cache: 'no-store' }, 7000);
+      if (!res.ok) return null;
+      const data = await res.json();
+      _etf54cCache = data;
+      return _etf54cCache;
     } catch (_) {
       return null;
     }
@@ -144,20 +158,53 @@ window.LiveSync = (function () {
 
     const divs = divRows
       .map(r => {
-        const amt = (Number(r.CashEarningsDistribution) || 0) + (Number(r.CashStatutorySurplus) || 0) || (Number(r.CashDividend) || 0);
+        const earn = Number(r.CashEarningsDistribution) || 0;
+        const surp = Number(r.CashStatutorySurplus) || 0;
+        const amt = earn + surp > 0 ? (earn + surp) : (Number(r.CashDividend) || 0);
+        const effEarn = earn + surp > 0 ? earn : amt;
+        const earnPct = amt > 0 ? Number(((effEarn / amt) * 100).toFixed(2)) : 100;
         const exDate = String(r.CashExDividendTradingDate || r.date || '').slice(0, 10);
         let payDate = String(r.CashDividendPaymentDate || '').slice(0, 10);
         if (exDate && !/^\d{4}-\d{2}-\d{2}$/.test(payDate)) {
           const dt = new Date(Date.parse(exDate) + 26 * 86400 * 1000);
           if (!Number.isNaN(dt.getTime())) payDate = dt.toISOString().slice(0, 10);
         }
-        return { exDate, payDate, div: Number(amt.toFixed(4)), source: 'FinMind' };
+        return { exDate, payDate, div: Number(amt.toFixed(4)), earnPct, source: 'FinMind' };
       })
       .filter(d => d.div > 0 && /^\d{4}-\d{2}-\d{2}$/.test(d.exDate))
       .sort((a, b) => b.exDate.localeCompare(a.exDate));
 
     const { months, latestDiv, avgDiv } = inferPayoutMonths(divs);
     const info = infoRows.find(r => r.stock_id === c);
+
+    // Individual stock 54C composition from FinMind earnings ratio
+    let c54Stock = null;
+    if (!/^00/.test(c) && divs.length) {
+      const rec = divs.slice(0, 4);
+      const latestPct = rec[0].earnPct;
+      const avgPct = Number((rec.reduce((a, b) => a + b.earnPct, 0) / rec.length).toFixed(2));
+      c54Stock = {
+        code: c,
+        name: info?.stock_name || c,
+        c54LatestPct: latestPct,
+        c54AvgPct: avgPct,
+        c5aLatestPct: 0,
+        c5aAvgPct: 0,
+        eqLatestPct: 0,
+        eqAvgPct: 0,
+        capLatestPct: Number((100 - latestPct).toFixed(2)),
+        capAvgPct: Number((100 - avgPct).toFixed(2)),
+        otherLatestPct: 0,
+        otherAvgPct: 0,
+        latestExDate: rec[0].exDate,
+        count1y: rec.length,
+        source: 'FinMind盈餘配息占比',
+        history: rec.map(r => ({
+          exDate: r.exDate, payDate: r.payDate, amt: r.div,
+          c54: r.earnPct, c5a: 0, eq: 0, cap: Number((100 - r.earnPct).toFixed(2)), other: 0,
+        })),
+      };
+    }
 
     return {
       code: c,
@@ -174,7 +221,91 @@ window.LiveSync = (function () {
       lastPayDate: divs[0]?.payDate || '',
       payoutMonths: months,
       divHistory: divs.slice(0, 8),
+      c54: c54Stock,
       source: 'FinMind即時',
+    };
+  }
+
+  function inferOverseas54c(code, name) {
+    const c = String(code || '').toUpperCase();
+    if (/^00/.test(c) && (c.endsWith('B') || /(美債|公司債|投等債|非投等債|美股|NASDAQ|FANG|MAG7|S&P|美國|日本|全球)/.test(name || ''))) {
+      return {
+        code: c,
+        name: name || c,
+        c54LatestPct: 0,
+        c54AvgPct: 0,
+        c5aLatestPct: 0,
+        c5aAvgPct: 0,
+        eqLatestPct: 0,
+        eqAvgPct: 0,
+        capLatestPct: 0,
+        capAvgPct: 0,
+        otherLatestPct: 100,
+        otherAvgPct: 100,
+        latestExDate: '',
+        count1y: 0,
+        source: '海外所得(免54C/免二代健保)',
+        history: [],
+      };
+    }
+    return null;
+  }
+
+  async function lookup54c(rawCode, state) {
+    const code = String(rawCode || '').trim().toUpperCase();
+    if (!code) throw new Error('請輸入股票或 ETF 代號');
+
+    const [c54Dir, snap, dir] = await Promise.all([
+      loadEtf54cDirectory(true),
+      _lastSnapshot ? Promise.resolve(_lastSnapshot) : fetchLiveSnapshot(),
+      loadAllQuotesDirectory(),
+    ]);
+    const knownName = dir?.[code]?.[0] || snap?.symbols?.[code]?.name || window.Defaults.TW_STOCK_DB[code]?.name || code;
+
+    // 1. Official TWSE 113+ ETF 54C directory
+    if (c54Dir?.etfs?.[code]) {
+      return { ...c54Dir.etfs[code], name: c54Dir.etfs[code].name || knownName, updatedAtDisplay: c54Dir.updatedAtDisplay || '' };
+    }
+    // 2. Live snapshot symbol c54
+    if (snap?.symbols?.[code]?.c54) {
+      return { ...snap.symbols[code].c54, name: snap.symbols[code].name || knownName, updatedAtDisplay: snap.updatedAtDisplay || '' };
+    }
+    // 3. Overseas bond / global equity ETF rule
+    const overseas = inferOverseas54c(code, knownName);
+    if (overseas) return overseas;
+
+    // 4. Individual Taiwan stock via direct Browser CORS FinMind
+    if (!/^00/.test(code)) {
+      const fm = await fetchFinMindSymbol(code, state?.syncConfig?.finmindToken || '', true);
+      if (fm?.c54) return { ...fm.c54, name: fm.name || knownName };
+    }
+
+    // 5. Optional custom GAS endpoint
+    const gasUrl = (state?.syncConfig?.customGasUrl || '').trim();
+    if (gasUrl) {
+      try {
+        const g = await callGasEndpoint(gasUrl, `mode=54c&symbols=${encodeURIComponent(code)}`);
+        if (g?.etf54c?.[code]) return g.etf54c[code];
+      } catch (_) {}
+    }
+
+    return {
+      code,
+      name: knownName,
+      c54LatestPct: null,
+      c54AvgPct: null,
+      c5aLatestPct: 0,
+      c5aAvgPct: 0,
+      eqLatestPct: 0,
+      eqAvgPct: 0,
+      capLatestPct: 0,
+      capAvgPct: 0,
+      otherLatestPct: 0,
+      otherAvgPct: 0,
+      latestExDate: '',
+      count1y: 0,
+      source: 'TWSE尚未揭露配息組成',
+      history: [],
     };
   }
 
@@ -284,6 +415,12 @@ window.LiveSync = (function () {
       result.source = '離線參考庫';
     }
 
+    // Attach live 54C composition automatically
+    try {
+      const c54 = await lookup54c(code, state);
+      if (c54) result.c54 = c54;
+    } catch (_) {}
+
     if (!result.price) {
       throw new Error(`查無代號 ${code} 的報價資料，請確認代號是否正確`);
     }
@@ -293,14 +430,43 @@ window.LiveSync = (function () {
     return result;
   }
 
+  function apply54cToEtf(etf, c54Info, basis = 'avg', forceOverwrite = false) {
+    if (!etf || !c54Info) return false;
+    const hasNum = c54Info.c54LatestPct !== null && c54Info.c54LatestPct !== undefined && Number.isFinite(Number(c54Info.c54LatestPct));
+    if (!hasNum) {
+      if (etf.c54Pct === null || forceOverwrite) {
+        etf.c54Source = c54Info.source || 'TWSE尚未揭露(沿用預設)';
+      }
+      return false;
+    }
+    etf.c54LatestPct = Number(c54Info.c54LatestPct);
+    etf.c54AvgPct = c54Info.c54AvgPct !== null && c54Info.c54AvgPct !== undefined ? Number(c54Info.c54AvgPct) : etf.c54LatestPct;
+    etf.c5aPct = Number(basis === 'latest' ? (c54Info.c5aLatestPct ?? 0) : (c54Info.c5aAvgPct ?? c54Info.c5aLatestPct ?? 0));
+    etf.eqPct = Number(basis === 'latest' ? (c54Info.eqLatestPct ?? 0) : (c54Info.eqAvgPct ?? c54Info.eqLatestPct ?? 0));
+    etf.capPct = Number(basis === 'latest' ? (c54Info.capLatestPct ?? 0) : (c54Info.capAvgPct ?? c54Info.capLatestPct ?? 0));
+    if (c54Info.latestExDate) etf.c54ExDate = c54Info.latestExDate;
+    if (Array.isArray(c54Info.history) && c54Info.history.length) etf.c54History = c54Info.history.slice(0, 12);
+
+    if (etf.c54Auto !== false || forceOverwrite || etf.c54Pct === null) {
+      etf.c54Pct = basis === 'latest' ? etf.c54LatestPct : etf.c54AvgPct;
+      etf.c54Source = c54Info.source || 'TWSE官方公告';
+      if (forceOverwrite) etf.c54Auto = true;
+    }
+    return true;
+  }
+
   // =========================================================================
   // MASTER AUTO-SYNC ALL (Runs automatically on App Open + Manual Button)
   // =========================================================================
   async function syncAllLive(state, opts = {}) {
     const deepFinMind = Boolean(opts.deepFinMind);
-    const updated = { stocks: 0, etfs: 0, cbc: false, source: '', taiex: null, marketStatus: '' };
-    const snap = await fetchLiveSnapshot();
-    const dir = await loadAllQuotesDirectory();
+    const force54c = Boolean(opts.force54c);
+    const updated = { stocks: 0, etfs: 0, c54Count: 0, cbc: false, source: '', taiex: null, marketStatus: '' };
+    const [snap, dir, c54Dir] = await Promise.all([
+      fetchLiveSnapshot(),
+      loadAllQuotesDirectory(),
+      loadEtf54cDirectory(true),
+    ]);
     let gasData = null;
 
     // Optional Layer 3: User Custom GAS
@@ -359,7 +525,6 @@ window.LiveSync = (function () {
           const c = chunk[idx];
           const fm = r.value;
           const prev = symbolDataMap[c] || {};
-          // Keep snapshot/MIS intraday price if newer or present, otherwise use FinMind
           const useFmPrice = !prev.price || (fm.tradeDate && snap?.tradeDate && fm.tradeDate > snap.tradeDate);
           symbolDataMap[c] = {
             ...prev,
@@ -375,6 +540,7 @@ window.LiveSync = (function () {
             lastPayDate: fm.lastPayDate || prev.lastPayDate || '',
             payoutMonths: fm.payoutMonths?.length ? fm.payoutMonths : (prev.payoutMonths || []),
             divHistory: fm.divHistory?.length ? fm.divHistory : (prev.divHistory || []),
+            c54: prev.c54 || fm.c54 || null,
             source: useFmPrice ? 'FinMind即時' : (prev.source || 'FinMind即時'),
           };
         }
@@ -392,20 +558,17 @@ window.LiveSync = (function () {
       if (d.ma20 > 0) s.ma20 = Number(d.ma20.toFixed(2));
       s.priceSource = d.source || 'LIVE';
 
-      // Auto-split guard (safe for forward splits only, fixing reverse-split false positive!)
       const detSplit = Number(d.splitRatio) || 1;
       if (state.syncConfig.syncSplit && detSplit > 1.2 && s.splitRatio === 1 && s.refHigh > 0 && (s.refHigh / s.price) >= detSplit * 0.65) {
         s.splitRatio = detSplit;
         s.splitDate = d.splitDate || '';
       }
 
-      // Auto-raise reference high (respecting splitRatio)
       const sr = Number(s.splitRatio) > 0 ? Number(s.splitRatio) : 1;
       if (state.syncConfig.autoRaiseHigh && s.price > s.refHigh / sr) {
         s.refHigh = window.Engines.roundToTwTick(s.price * sr, s.type);
       }
 
-      // Sync dividend info
       if (state.syncConfig.syncDividend && d.latestDiv !== undefined && d.latestDiv !== null) {
         if (d.latestDiv > 0 && (!s.exDate || (d.lastExDate && d.lastExDate >= s.exDate))) {
           s.div = Number(d.latestDiv);
@@ -415,37 +578,51 @@ window.LiveSync = (function () {
       updated.stocks++;
     });
 
-    // Apply to Dividend Calendar ETFs
+    // Apply to Dividend Calendar ETFs (including real-time 54C composition!)
     const divMode = state.dividendConfig?.divSyncMode || 'latest';
+    const c54Basis = state.dividendConfig?.c54SyncBasis || 'avg';
     const autoMonths = Boolean(state.dividendConfig?.divAutoUpdateMonths);
     (state.dividendConfig?.etfs || []).forEach(e => {
       const d = symbolDataMap[e.code];
-      if (!d) return;
-      if (d.name && d.name !== e.code) e.name = d.name;
-      if (d.price > 0) e.lastPrice = Number(d.price);
-      if (d.latestDiv > 0) {
-        e.avgDiv = d.avgDiv > 0 ? Number(d.avgDiv) : Number(d.latestDiv);
-        e.divPerShare = divMode === 'avg' && e.avgDiv > 0 ? e.avgDiv : Number(d.latestDiv);
-        if (d.lastExDate) e.lastExDate = d.lastExDate;
-        if (d.lastPayDate) e.lastPayDate = d.lastPayDate;
-      }
-      if (autoMonths && Array.isArray(d.payoutMonths) && d.payoutMonths.length > 0) {
-        // Never shrink an already-12-month ETF if fresh data has fewer payouts
-        if (!(e.months.length === 12 && d.payoutMonths.length < 12)) {
-          e.months = d.payoutMonths;
+      if (d) {
+        if (d.name && d.name !== e.code) e.name = d.name;
+        if (d.price > 0) e.lastPrice = Number(d.price);
+        if (d.latestDiv > 0) {
+          e.avgDiv = d.avgDiv > 0 ? Number(d.avgDiv) : Number(d.latestDiv);
+          e.divPerShare = divMode === 'avg' && e.avgDiv > 0 ? e.avgDiv : Number(d.latestDiv);
+          if (d.lastExDate) e.lastExDate = d.lastExDate;
+          if (d.lastPayDate) e.lastPayDate = d.lastPayDate;
         }
+        if (autoMonths && Array.isArray(d.payoutMonths) && d.payoutMonths.length > 0) {
+          if (!(e.months.length === 12 && d.payoutMonths.length < 12)) {
+            e.months = d.payoutMonths;
+          }
+        }
+        if (Array.isArray(d.divHistory) && d.divHistory.length) {
+          e.history = d.divHistory.slice(0, 8);
+        }
+        if (e.lastPrice > 0 && e.divPerShare > 0 && e.months.length > 0) {
+          e.estYieldPct = Number(((e.divPerShare * e.months.length / e.lastPrice) * 100).toFixed(2));
+        }
+        e.source = d.source || '即時快照';
+        updated.etfs++;
       }
-      if (Array.isArray(d.divHistory) && d.divHistory.length) {
-        e.history = d.divHistory.slice(0, 8);
+
+      // Live 54C composition merge: GAS -> TWSE 113+ ETF 54C directory -> Snapshot -> FinMind stock -> Overseas rule
+      const c54Info =
+        gasData?.etf54c?.[e.code] ||
+        c54Dir?.etfs?.[e.code] ||
+        d?.c54 ||
+        inferOverseas54c(e.code, e.name);
+      if (apply54cToEtf(e, c54Info, c54Basis, force54c)) {
+        updated.c54Count++;
       }
-      if (e.lastPrice > 0 && e.divPerShare > 0 && e.months.length > 0) {
-        e.estYieldPct = Number(((e.divPerShare * e.months.length / e.lastPrice) * 100).toFixed(2));
-      }
-      e.source = d.source || '即時快照';
-      updated.etfs++;
     });
     if (updated.etfs > 0) {
       state.dividendConfig.divLastSyncedAt = window.Defaults.nowTaipeiDisplay();
+    }
+    if (updated.c54Count > 0 || c54Dir) {
+      state.dividendConfig.c54LastSyncedAt = c54Dir?.updatedAtDisplay || window.Defaults.nowTaipeiDisplay();
     }
 
     // Apply CBC Policy Rates & Press Releases
@@ -518,15 +695,20 @@ window.LiveSync = (function () {
       const code = codeM[1].toUpperCase();
       const rest = line.replace(codeM[0], '');
       const nums = (rest.match(/\b\d+\.\d{1,4}\b/g) || []).map(Number).filter(n => n > 0 && n < 100);
+      const pctM = rest.match(/(\d+(?:\.\d+)?)\s*%/);
       const dates = (rest.match(/\d{2,4}[/-]\d{1,2}[/-]\d{1,2}/g) || []).map(rocToIso).filter(Boolean);
-      if (!nums.length) return;
-      const divVal = nums[0];
+      if (!nums.length && !pctM) return;
       let etf = state.dividendConfig.etfs.find(e => e.code === code);
       if (!etf) {
-        etf = window.Defaults.normalizeEtf({ code, label: code, name: code, lots: 1, divPerShare: divVal, months: [1, 4, 7, 10] });
+        etf = window.Defaults.normalizeEtf({ code, label: code, name: code, lots: 1, divPerShare: nums[0] || 0, months: [1, 4, 7, 10] });
         state.dividendConfig.etfs.push(etf);
       }
-      etf.divPerShare = divVal;
+      if (nums.length) etf.divPerShare = nums[0];
+      if (pctM) {
+        etf.c54Pct = Math.max(0, Math.min(100, Number(pctM[1])));
+        etf.c54Source = '貼上解析';
+        etf.c54Auto = false;
+      }
       if (dates[0]) etf.lastExDate = dates[0];
       if (dates[1]) etf.lastPayDate = dates[1];
       etf.source = '貼上解析';
@@ -553,7 +735,6 @@ window.LiveSync = (function () {
         }
       }
     });
-    // Also detect single-sentence press release like "重貼現率維持年息2.125%"
     if (!parsed.length) {
       const rm = String(text || '').match(/重貼現率[^0-9]{0,12}(\d+(?:\.\d+)?)\s*%/);
       if (rm) {
@@ -602,43 +783,57 @@ window.LiveSync = (function () {
 
     const t1 = performance.now();
     try {
-      const dir = await loadAllQuotesDirectory();
-      const cnt = dir ? Object.keys(dir).length : 0;
+      const c54 = await loadEtf54cDirectory(true);
+      const cnt = c54?.count || 0;
       checks.push({
-        name: '2. 全台股 5,600+ 報價目錄 (tw-all-quotes.json)',
-        ok: cnt > 1000,
+        name: '2. TWSE 官方 ETF 54C 組成資料庫 (tw-etf-54c.json)',
+        ok: cnt > 50,
         ms: Math.round(performance.now() - t1),
-        detail: cnt > 0 ? `成功｜收錄 ${cnt.toLocaleString()} 檔上市＋上櫃股票與 ETF` : '未載入',
+        detail: cnt > 0 ? `成功｜收錄 ${cnt} 檔台股 ETF 官方 54C/平準金/資本利得占比 (${c54.updatedAtDisplay || ''})` : '未載入',
       });
     } catch (e) {
-      checks.push({ name: '2. 全台股報價目錄', ok: false, ms: Math.round(performance.now() - t1), detail: e.message });
+      checks.push({ name: '2. TWSE 官方 54C 資料庫', ok: false, ms: Math.round(performance.now() - t1), detail: e.message });
     }
 
     const t2 = performance.now();
     try {
+      const dir = await loadAllQuotesDirectory();
+      const cnt = dir ? Object.keys(dir).length : 0;
+      checks.push({
+        name: '3. 全台股 5,600+ 報價目錄 (tw-all-quotes.json)',
+        ok: cnt > 1000,
+        ms: Math.round(performance.now() - t2),
+        detail: cnt > 0 ? `成功｜收錄 ${cnt.toLocaleString()} 檔上市＋上櫃股票與 ETF` : '未載入',
+      });
+    } catch (e) {
+      checks.push({ name: '3. 全台股報價目錄', ok: false, ms: Math.round(performance.now() - t2), detail: e.message });
+    }
+
+    const t3 = performance.now();
+    try {
       const fm = await fetchFinMindSymbol('0050', state.syncConfig?.finmindToken || '', false);
       checks.push({
-        name: '3. FinMind v4 瀏覽器直連 CORS (0050)',
+        name: '4. FinMind v4 瀏覽器直連 CORS (0050)',
         ok: Boolean(fm && fm.price > 0),
-        ms: Math.round(performance.now() - t2),
+        ms: Math.round(performance.now() - t3),
         detail: fm ? `成功｜0050 收盤 ${fm.price}・20MA ${fm.ma20} (${fm.tradeDate})` : '無回傳資料',
       });
     } catch (e) {
-      checks.push({ name: '3. FinMind v4 直連 CORS', ok: false, ms: Math.round(performance.now() - t2), detail: e.message });
+      checks.push({ name: '4. FinMind v4 直連 CORS', ok: false, ms: Math.round(performance.now() - t3), detail: e.message });
     }
 
     if (state.syncConfig?.customGasUrl) {
-      const t3 = performance.now();
+      const t4 = performance.now();
       try {
         const g = await callGasEndpoint(state.syncConfig.customGasUrl, 'mode=all&symbols=0050');
         checks.push({
-          name: '4. 自訂 Google Apps Script 專屬代理',
+          name: '5. 自訂 Google Apps Script 專屬代理',
           ok: Boolean(g && (g.symbols || g.cbc)),
-          ms: Math.round(performance.now() - t3),
+          ms: Math.round(performance.now() - t4),
           detail: g ? '成功｜GAS 回傳 JSON 格式正確' : '回傳格式不符',
         });
       } catch (e) {
-        checks.push({ name: '4. 自訂 GAS 代理', ok: false, ms: Math.round(performance.now() - t3), detail: e.message });
+        checks.push({ name: '5. 自訂 GAS 代理', ok: false, ms: Math.round(performance.now() - t4), detail: e.message });
       }
     }
     return checks;
@@ -655,7 +850,7 @@ window.LiveSync = (function () {
     check('4. 防禦減碼三批股數守恆', (() => { const s = state.stocks[0]; const sum = E.getDefenseTranches(s).reduce((a, b) => a + b.shares, 0); return sum === E.getTierShares(s).def; })(), '三批合計等於防禦艙股數');
     check('5. 本息均攤 PMT 公式精度', Math.abs(Math.round(E.pmt(0.024 / 12, 360, 1000000)) - 3899) <= 2, '100萬 30年 2.4% 月繳 ≈ 3,899');
     check('6. 理財型房貸只繳息本金不減', (() => { const snap = E.computeSingleLoanSnapshot({ amount: 4000000, type: '理財型房貸', rateType: '固定利率', origRate: 2.62, totalPeriods: 84, grace: 0, startDate: '2023-10-23', payDay: 20 }, '2026-12-25', 0); return snap.bal === 4000000 && snap.monthly === 8733; })(), '400萬 2.62% 月息 8,733');
-    check('7. 二代健保單筆54C≥2萬門檻', (() => { const d = E.computeDividendsAndTax(state.dividendConfig); return d.taxRows.length === 5 && d.taxRows[2].credit85 <= 80000; })(), '8.5% 抵減上限 8 萬 & 5情境完整');
+    check('7. 逐檔 54C 占比與二代健保門檻精算', (() => { const d = E.computeDividendsAndTax(state.dividendConfig); return d.taxRows.length >= 5 && d.etfTaxDetails.length === state.dividendConfig.etfs.length && d.taxRows[2].credit85 <= 80000; })(), '逐檔實測 54C、8.5% 抵減上限 8 萬 & 單筆≥2萬健保');
     check('8. 12個月對撞滾動水庫連續性', (() => { const d = E.computeDividendsAndTax(state.dividendConfig); const l = E.computeLoans(state, d); const c = E.computeCashflowClash(state, d, l); return c.months.length === 12 && c.endingPool === c.initialPool + c.annualNetCash; })(), '期末水庫 = 期初 + 全年淨現金流');
     check('9. 台北時區日期正確性', /^\d{4}-\d{2}-\d{2}$/.test(window.Defaults.todayTaipei()), `Asia/Taipei = ${window.Defaults.todayTaipei()}`);
     check('10. 舊版備份相容匯入引擎', (() => { const r = window.Defaults.importAnyBackup(state, { stocks: state.stocks, cashReserve: 123456 }); return r.state.cashReserve === 123456; })(), '支援整合版/台股v7/貸款總控 JSON');
@@ -664,54 +859,85 @@ window.LiveSync = (function () {
 
   const UNIFIED_GAS_SCRIPT = `// =====================================================================
 // 台股戰情 × 貸款配息總控 — 統一版 Google Apps Script (零 CORS 即時代理)
-// 部署方式：script.google.com → 新增專案 → 貼上 → 部署 → 網頁應用程式 (存取權：所有人)
+// 支援：TWSE MIS 盤中即時 + 中央銀行貼放利率 + TWSE 官方 ETF 54C 組成
 // =====================================================================
 function doGet(e) {
   var p = (e && e.parameter) || {};
   var symbols = (p.symbols || p.symbol || '0050').split(',').map(function(s){return s.trim().toUpperCase();}).filter(Boolean).slice(0, 30);
-  var out = { updatedAt: new Date().toISOString(), symbols: {}, taiex: null, cbc: { history: [], latestNews: [], sourceName: 'GAS直連中央銀行' } };
+  var out = { updatedAt: new Date().toISOString(), symbols: {}, etf54c: {}, taiex: null, cbc: { history: [], latestNews: [], sourceName: 'GAS直連中央銀行' } };
 
   // 1. TWSE MIS Intraday Batch
+  if (p.mode !== '54c') {
+    try {
+      var ch = ['tse_t00.tw'];
+      symbols.forEach(function(c){ ch.push('tse_' + c + '.tw'); ch.push('otc_' + c + '.tw'); });
+      for (var i = 0; i < ch.length; i += 24) {
+        var u = 'https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=' + encodeURIComponent(ch.slice(i, i + 24).join('|')) + '&json=1&delay=0';
+        var res = JSON.parse(UrlFetchApp.fetch(u, { muteHttpExceptions: true }).getContentText());
+        (res.msgArray || []).forEach(function(r) {
+          var code = (r.c || '').trim(); if (!code) return;
+          var z = parseFloat(r.z), y = parseFloat(r.y), b = parseFloat((r.b || '').split('_')[0]);
+          var price = (z > 0) ? z : ((b > 0) ? b : y);
+          if (!(price > 0)) return;
+          if (code === 't00') {
+            out.taiex = { price: price, prevClose: y || price, change: Number((price - (y || price)).toFixed(2)), changePct: y ? Number((((price - y) / y) * 100).toFixed(2)) : 0, time: r.t || '' };
+          } else {
+            out.symbols[code] = { code: code, name: r.n || code, market: r.ex === 'otc' ? '上櫃' : '上市', price: price, prevClose: y || price, source: (z > 0) ? 'TWSE即時' : 'TWSE收盤' };
+          }
+        });
+      }
+    } catch (err) { out.misError = String(err); }
+  }
+
+  // 2. TWSE Official ETF 54C Composition (ETFortune/dividendList)
   try {
-    var ch = ['tse_t00.tw'];
-    symbols.forEach(function(c){ ch.push('tse_' + c + '.tw'); ch.push('otc_' + c + '.tw'); });
-    for (var i = 0; i < ch.length; i += 24) {
-      var u = 'https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=' + encodeURIComponent(ch.slice(i, i + 24).join('|')) + '&json=1&delay=0';
-      var res = JSON.parse(UrlFetchApp.fetch(u, { muteHttpExceptions: true }).getContentText());
-      (res.msgArray || []).forEach(function(r) {
-        var code = (r.c || '').trim(); if (!code) return;
-        var z = parseFloat(r.z), y = parseFloat(r.y), b = parseFloat((r.b || '').split('_')[0]);
-        var price = (z > 0) ? z : ((b > 0) ? b : y);
-        if (!(price > 0)) return;
-        if (code === 't00') {
-          out.taiex = { price: price, prevClose: y || price, change: Number((price - (y || price)).toFixed(2)), changePct: y ? Number((((price - y) / y) * 100).toFixed(2)) : 0, time: r.t || '' };
-        } else {
-          out.symbols[code] = { code: code, name: r.n || code, market: r.ex === 'otc' ? '上櫃' : '上市', price: price, prevClose: y || price, source: (z > 0) ? 'TWSE即時' : 'TWSE收盤' };
+    var html54 = UrlFetchApp.fetch('https://www.twse.com.tw/zh/ETFortune/dividendList', { muteHttpExceptions: true }).getContentText();
+    var trs = html54.match(/<tr[\\s\\S]*?<\\/tr>/gi) || [];
+    var symSet = {}; symbols.forEach(function(c){ symSet[c] = true; });
+    trs.forEach(function(tr) {
+      var tds = tr.match(/<td[^>]*>[\\s\\S]*?<\\/td>/gi) || [];
+      if (tds.length < 7) return;
+      var code = tds[0].replace(/<[^>]+>/g, '').trim().toUpperCase();
+      if (!symSet[code]) return;
+      var txt = tds[6].replace(/<[^>]+>/g, ' ').replace(/\\s+/g, ' ');
+      var mDiv = txt.match(/股利所得占比\\s*([\\d.]+)\\s*%/);
+      if (!mDiv) return;
+      var mInt = txt.match(/利息所得占比\\s*([\\d.]+)\\s*%/);
+      var mEq = txt.match(/收益平準金占比\\s*([\\d.]+)\\s*%/);
+      var mCap = txt.match(/已實現資本利得占比\\s*([\\d.]+)\\s*%/);
+      if (!out.etf54c[code]) {
+        out.etf54c[code] = { code: code, name: tds[1].replace(/<[^>]+>/g, '').trim(), c54LatestPct: parseFloat(mDiv[1]), c54AvgPct: parseFloat(mDiv[1]), c5aLatestPct: mInt ? parseFloat(mInt[1]) : 0, eqLatestPct: mEq ? parseFloat(mEq[1]) : 0, capLatestPct: mCap ? parseFloat(mCap[1]) : 0, source: 'GAS直連TWSE官方', history: [] };
+      }
+      out.etf54c[code].history.push({ exDate: tds[2].replace(/<[^>]+>/g, '').trim(), amt: parseFloat(tds[5].replace(/<[^>]+>/g, '')) || null, c54: parseFloat(mDiv[1]), c5a: mInt ? parseFloat(mInt[1]) : 0, eq: mEq ? parseFloat(mEq[1]) : 0, cap: mCap ? parseFloat(mCap[1]) : 0 });
+    });
+    Object.keys(out.etf54c).forEach(function(k) {
+      var h = out.etf54c[k].history;
+      if (h.length) out.etf54c[k].c54AvgPct = Number((h.reduce(function(a,b){return a+b.c54;}, 0) / h.length).toFixed(2));
+    });
+  } catch (err) { out.c54Error = String(err); }
+
+  // 3. CBC Official Policy Rate Table (lp-640-1-1-20.html)
+  if (p.mode !== '54c') {
+    try {
+      var html = UrlFetchApp.fetch('https://www.cbc.gov.tw/tw/lp-640-1-1-20.html', { muteHttpExceptions: true }).getContentText();
+      var rows = html.match(/<tr[\\s\\S]*?<\\/tr>/gi) || [];
+      rows.forEach(function(tr) {
+        var tds = (tr.match(/<t[dh][^>]*>[\\s\\S]*?<\\/t[dh]>/gi) || []).map(function(c){ return c.replace(/<[^>]+>/g, '').trim(); });
+        if (tds.length >= 2 && /\\d{4}\\/\\d{1,2}\\/\\d{1,2}/.test(tds[0])) {
+          var parts = tds[0].split('/');
+          var iso = parts[0] + '-' + ('0' + parts[1]).slice(-2) + '-' + ('0' + parts[2]).slice(-2);
+          var rate = parseFloat(tds[1]);
+          if (rate > 0) out.cbc.history.push({ date: iso, rate: rate, collateralRate: parseFloat(tds[2]) || null, shortTermRate: parseFloat(tds[3]) || null });
         }
       });
-    }
-  } catch (err) { out.misError = String(err); }
-
-  // 2. CBC Official Policy Rate Table (lp-640-1-1-20.html)
-  try {
-    var html = UrlFetchApp.fetch('https://www.cbc.gov.tw/tw/lp-640-1-1-20.html', { muteHttpExceptions: true }).getContentText();
-    var rows = html.match(/<tr[\\s\\S]*?<\\/tr>/gi) || [];
-    rows.forEach(function(tr) {
-      var tds = (tr.match(/<t[dh][^>]*>[\\s\\S]*?<\\/t[dh]>/gi) || []).map(function(c){ return c.replace(/<[^>]+>/g, '').trim(); });
-      if (tds.length >= 2 && /\\d{4}\\/\\d{1,2}\\/\\d{1,2}/.test(tds[0])) {
-        var parts = tds[0].split('/');
-        var iso = parts[0] + '-' + ('0' + parts[1]).slice(-2) + '-' + ('0' + parts[2]).slice(-2);
-        var rate = parseFloat(tds[1]);
-        if (rate > 0) out.cbc.history.push({ date: iso, rate: rate, collateralRate: parseFloat(tds[2]) || null, shortTermRate: parseFloat(tds[3]) || null });
+      for (var j = 0; j < out.cbc.history.length; j++) {
+        var cur = out.cbc.history[j], prev = out.cbc.history[j + 1];
+        cur.deltaPct = prev ? Number((cur.rate - prev.rate).toFixed(4)) : 0;
+        cur.steps = Number((cur.deltaPct / 0.25).toFixed(3));
+        cur.note = cur.deltaPct > 0 ? ('升息 ' + Math.abs(cur.steps) + ' 碼') : (cur.deltaPct < 0 ? ('降息 ' + Math.abs(cur.steps) + ' 碼') : '歷史基準');
       }
-    });
-    for (var j = 0; j < out.cbc.history.length; j++) {
-      var cur = out.cbc.history[j], prev = out.cbc.history[j + 1];
-      cur.deltaPct = prev ? Number((cur.rate - prev.rate).toFixed(4)) : 0;
-      cur.steps = Number((cur.deltaPct / 0.25).toFixed(3));
-      cur.note = cur.deltaPct > 0 ? ('升息 ' + Math.abs(cur.steps) + ' 碼') : (cur.deltaPct < 0 ? ('降息 ' + Math.abs(cur.steps) + ' 碼') : '歷史基準');
-    }
-  } catch (err) { out.cbcError = String(err); }
+    } catch (err) { out.cbcError = String(err); }
+  }
 
   return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
 }`;
@@ -719,7 +945,10 @@ function doGet(e) {
   return {
     fetchLiveSnapshot,
     loadAllQuotesDirectory,
+    loadEtf54cDirectory,
     lookupSymbol,
+    lookup54c,
+    apply54cToEtf,
     syncAllLive,
     parseBatchPrices,
     parsePastedDividendText,

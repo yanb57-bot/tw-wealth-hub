@@ -634,6 +634,17 @@ window.Modals = (function () {
           <div class="field"><label>名稱</label><input type="text" id="mEtfName" class="editable" value="${esc(e.name)}" /></div>
           <div class="field"><label>持有張數</label><input type="number" step="0.5" id="mEtfLots" class="editable" value="${e.lots}" /></div>
           <div class="field"><label>預估單次配息 (元/股)</label><input type="number" step="0.001" id="mEtfDiv" class="editable" value="${e.divPerShare}" /></div>
+          <div class="field">
+            <label>54C 股利所得占比 (%) <span class="text-muted">留空=沿用預設</span></label>
+            <input type="number" min="0" max="100" step="0.5" id="mEtfC54" class="editable" value="${e.c54Pct !== null && e.c54Pct !== undefined ? e.c54Pct : ''}" placeholder="如 29.0" />
+          </div>
+          <div class="field" style="justify-content:flex-end;">
+            <div class="btn-row" id="mEtfC54Btns">
+              ${e.c54AvgPct !== null && e.c54AvgPct !== undefined ? `<button type="button" class="btn btn-sm btn-soft" id="mEtfC54Avg">套年均 (${e.c54AvgPct}%)</button>` : ''}
+              ${e.c54LatestPct !== null && e.c54LatestPct !== undefined ? `<button type="button" class="btn btn-sm" id="mEtfC54Latest">套最新 (${e.c54LatestPct}%)</button>` : ''}
+              <span class="badge">${esc(e.c54Source || '尚未揭露')}</span>
+            </div>
+          </div>
         </div>
 
         <div style="margin-top:12px;">
@@ -695,6 +706,8 @@ window.Modals = (function () {
           btn.dataset.mpreset.split(',').forEach(x => selectedMonths.add(Number(x)));
           refreshMonthPills();
         }));
+        body.querySelector('#mEtfC54Avg')?.addEventListener('click', () => { body.querySelector('#mEtfC54').value = e.c54AvgPct; });
+        body.querySelector('#mEtfC54Latest')?.addEventListener('click', () => { body.querySelector('#mEtfC54').value = e.c54LatestPct; });
 
         const runLookup = async code => {
           if (!code) return app.toast('請輸入代號', 'warn');
@@ -716,7 +729,15 @@ window.Modals = (function () {
             e.lastPayDate = res.lastPayDate || '';
             e.history = res.divHistory || [];
             e.source = res.source || '線上查詢';
-            app.toast(`已帶入 ${res.code} ${res.name}（最新配息 ${res.latestDiv}）`, 'ok');
+            if (res.c54) {
+              const basis = app.state.dividendConfig.c54SyncBasis || 'avg';
+              window.LiveSync.apply54cToEtf(e, res.c54, basis, true);
+              if (e.c54Pct !== null && e.c54Pct !== undefined) {
+                body.querySelector('#mEtfC54').value = e.c54Pct;
+              }
+            }
+            const c54Msg = e.c54Pct !== null ? `・54C ${e.c54Pct}%` : '・54C尚未揭露';
+            app.toast(`已帶入 ${res.code} ${res.name}（最新配息 ${res.latestDiv}${c54Msg}）`, 'ok');
           } catch (err) {
             app.toast(err.message, 'danger');
           } finally {
@@ -738,6 +759,9 @@ window.Modals = (function () {
           if (!code) return app.toast('請輸入代號', 'warn');
           const months = [...selectedMonths].sort((a, b) => a - b);
           const divVal = Math.max(0, Number(body.querySelector('#mEtfDiv').value) || 0);
+          const rawC54 = body.querySelector('#mEtfC54').value.trim();
+          const c54Val = rawC54 === '' ? null : Math.max(0, Math.min(100, Number(rawC54)));
+          const c54Changed = c54Val !== e.c54Pct;
           const next = window.Defaults.normalizeEtf({
             ...e,
             code,
@@ -747,6 +771,9 @@ window.Modals = (function () {
             divPerShare: divVal,
             months,
             isJanOldBonus: body.querySelector('#mEtfJanBonus').checked,
+            c54Pct: c54Val,
+            c54Auto: c54Changed ? (c54Val === null) : e.c54Auto,
+            c54Source: c54Changed ? (c54Val === null ? '尚未揭露(預設)' : '手動設定') : e.c54Source,
             estYieldPct: e.lastPrice > 0 && months.length > 0 ? Number(((divVal * months.length / e.lastPrice) * 100).toFixed(2)) : e.estYieldPct,
           });
           if (isEdit) app.state.dividendConfig.etfs[etfIdx] = next;

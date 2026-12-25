@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tw-wealth-hub-v1-3';
+const CACHE_NAME = 'tw-wealth-hub-v1-5';
 const APP_SHELL = [
   './',
   './index.html',
@@ -47,24 +47,8 @@ self.addEventListener('fetch', event => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // Never cache cross-origin live APIs (FinMind, GAS, etc.)
-  if (url.origin !== self.location.origin) return;
-
-  // Always network-first for live data snapshots so opening the app always gets fresh prices & CBC rates
-  if (url.pathname.includes('/data/')) {
-    event.respondWith(
-      fetch(req.url, { cache: 'no-store' })
-        .then(res => {
-          if (res && res.ok) {
-            const clone = res.clone();
-            caches.open(CACHE_NAME).then(c => c.put(req.url.split('?')[0], clone)).catch(() => {});
-          }
-          return res;
-        })
-        .catch(() => caches.match(req.url.split('?')[0]))
-    );
-    return;
-  }
+  // Never cache cross-origin live APIs or same-origin /data/ live snapshots
+  if (url.origin !== self.location.origin || url.pathname.includes('/data/')) return;
 
   // Network-first for HTML navigation
   if (req.mode === 'navigate' || url.pathname.endsWith('.html') || url.pathname.endsWith('/')) {

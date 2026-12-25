@@ -209,19 +209,22 @@ window.Defaults = (function () {
         includeJanDoubleBonus: true,
         taxRatePct: 5,
         c54RatioPct: 50,
+        c54CalcMode: 'perEtf', // perEtf | uniform
+        c54SyncBasis: 'avg',   // avg (近一年平均) | latest (最新單期)
         divSyncMode: 'latest', // latest | avg
         divAutoUpdateMonths: true,
         divLastSyncedAt: '',
+        c54LastSyncedAt: '',
         etfs: [
-          { code: '00406A', label: '00406A (原倉)', name: '主動中信台灣收益', lots: 401, divPerShare: 0.138, avgDiv: 0.136, months: [1,2,3,4,5,6,7,8,9,10,11,12], isJanOldBonus: false, lastExDate: '2026-12-02', lastPayDate: '2026-12-29', lastPrice: 6.02, estYieldPct: 27.51, source: 'LIVE', history: [] },
-          { code: '00929', label: '00929', name: '復華台灣科技優息', lots: 20, divPerShare: 0.38, avgDiv: 0.246, months: [1,2,3,4,5,6,7,8,9,10,11,12], isJanOldBonus: true, lastExDate: '2026-12-17', lastPayDate: '2027-01-14', lastPrice: 23.08, estYieldPct: 19.76, source: 'LIVE', history: [] },
-          { code: '00919', label: '00919', name: '群益台灣精選高息', lots: 30, divPerShare: 1.25, avgDiv: 0.934, months: [1,4,7,10], isJanOldBonus: true, lastExDate: '2026-12-16', lastPayDate: '2027-01-13', lastPrice: 26.16, estYieldPct: 19.11, source: 'LIVE', history: [] },
-          { code: '00918', label: '00918', name: '大華優利高填息30', lots: 10, divPerShare: 1.55, avgDiv: 1.149, months: [1,4,7,10], isJanOldBonus: true, lastExDate: '2026-12-18', lastPayDate: '2027-01-13', lastPrice: 27.71, estYieldPct: 22.37, source: 'LIVE', history: [] },
-          { code: '00927', label: '00927', name: '群益半導體收益', lots: 10, divPerShare: 2.00, avgDiv: 1.19, months: [2,5,8,11], isJanOldBonus: false, lastExDate: '2026-10-19', lastPayDate: '2026-11-13', lastPrice: 28.50, estYieldPct: 28.07, source: 'LIVE', history: [] },
-          { code: '0050', label: '0050', name: '元大台灣50', lots: 2, divPerShare: 0.60, avgDiv: 0.653, months: [2,8], isJanOldBonus: false, lastExDate: '2026-07-21', lastPayDate: '2026-08-10', lastPrice: 89.25, estYieldPct: 1.34, source: 'LIVE', history: [] },
-          { code: '006208', label: '006208', name: '富邦台50', lots: 1, divPerShare: 3.88, avgDiv: 4.026, months: [8,12], isJanOldBonus: false, lastExDate: '2026-11-17', lastPayDate: '2026-12-10', lastPrice: 200.95, estYieldPct: 3.86, source: 'LIVE', history: [] },
-          { code: '00923', label: '00923', name: '群益台ESG低碳50', lots: 11, divPerShare: 3.05, avgDiv: 1.894, months: [3,9], isJanOldBonus: false, lastExDate: '2026-08-18', lastPayDate: '2026-09-11', lastPrice: 31.99, estYieldPct: 19.07, source: 'LIVE', history: [] },
-          { code: '0052', label: '0052', name: '富邦科技', lots: 20, divPerShare: 1.199, avgDiv: 1.199, months: [5], isJanOldBonus: false, lastExDate: '2026-04-21', lastPayDate: '2026-05-15', lastPrice: 52.20, estYieldPct: 2.30, source: 'LIVE', history: [] },
+          { code: '00406A', label: '00406A (原倉)', name: '主動中信台灣收益', lots: 401, divPerShare: 0.138, avgDiv: 0.136, months: [1,2,3,4,5,6,7,8,9,10,11,12], isJanOldBonus: false, lastExDate: '2026-12-02', lastPayDate: '2026-12-29', lastPrice: 6.02, estYieldPct: 27.51, source: 'LIVE', history: [], c54Pct: null, c54LatestPct: null, c54AvgPct: null, c5aPct: 0, eqPct: 0, capPct: 0, c54ExDate: '', c54Source: '尚未揭露(預設)', c54Auto: true, c54History: [] },
+          { code: '00929', label: '00929', name: '復華台灣科技優息', lots: 20, divPerShare: 0.38, avgDiv: 0.246, months: [1,2,3,4,5,6,7,8,9,10,11,12], isJanOldBonus: true, lastExDate: '2026-12-17', lastPayDate: '2027-01-14', lastPrice: 23.08, estYieldPct: 19.76, source: 'LIVE', history: [], c54Pct: 34.43, c54LatestPct: 0, c54AvgPct: 34.43, c5aPct: 0, eqPct: 0, capPct: 65.57, c54ExDate: '2026-12-17', c54Source: 'TWSE官方公告', c54Auto: true, c54History: [] },
+          { code: '00919', label: '00919', name: '群益台灣精選高息', lots: 30, divPerShare: 1.25, avgDiv: 0.934, months: [1,4,7,10], isJanOldBonus: true, lastExDate: '2026-12-16', lastPayDate: '2027-01-13', lastPrice: 26.16, estYieldPct: 19.11, source: 'LIVE', history: [], c54Pct: 0, c54LatestPct: 0, c54AvgPct: 0, c5aPct: 0, eqPct: 0, capPct: 100, c54ExDate: '2026-12-16', c54Source: 'TWSE官方公告', c54Auto: true, c54History: [] },
+          { code: '00918', label: '00918', name: '大華優利高填息30', lots: 10, divPerShare: 1.55, avgDiv: 1.149, months: [1,4,7,10], isJanOldBonus: true, lastExDate: '2026-12-18', lastPayDate: '2027-01-13', lastPrice: 27.71, estYieldPct: 22.37, source: 'LIVE', history: [], c54Pct: 0, c54LatestPct: 0, c54AvgPct: 0, c5aPct: 0, eqPct: 0, capPct: 100, c54ExDate: '2026-12-18', c54Source: 'TWSE官方公告', c54Auto: true, c54History: [] },
+          { code: '00927', label: '00927', name: '群益半導體收益', lots: 10, divPerShare: 2.00, avgDiv: 1.19, months: [2,5,8,11], isJanOldBonus: false, lastExDate: '2026-10-19', lastPayDate: '2026-11-13', lastPrice: 28.50, estYieldPct: 28.07, source: 'LIVE', history: [], c54Pct: 0, c54LatestPct: 0, c54AvgPct: 0, c5aPct: 0, eqPct: 0, capPct: 100, c54ExDate: '2026-10-19', c54Source: 'TWSE官方公告', c54Auto: true, c54History: [] },
+          { code: '0050', label: '0050', name: '元大台灣50', lots: 2, divPerShare: 0.60, avgDiv: 0.653, months: [2,8], isJanOldBonus: false, lastExDate: '2026-07-21', lastPayDate: '2026-08-10', lastPrice: 89.25, estYieldPct: 1.34, source: 'LIVE', history: [], c54Pct: 29.0, c54LatestPct: 26.0, c54AvgPct: 29.0, c5aPct: 0, eqPct: 0, capPct: 71.0, c54ExDate: '2026-07-21', c54Source: 'TWSE官方公告', c54Auto: true, c54History: [] },
+          { code: '006208', label: '006208', name: '富邦台50', lots: 1, divPerShare: 3.88, avgDiv: 4.026, months: [8,12], isJanOldBonus: false, lastExDate: '2026-11-17', lastPayDate: '2026-12-10', lastPrice: 200.95, estYieldPct: 3.86, source: 'LIVE', history: [], c54Pct: 0, c54LatestPct: 0, c54AvgPct: 0, c5aPct: 0, eqPct: 0, capPct: 100, c54ExDate: '2026-11-17', c54Source: 'TWSE官方公告', c54Auto: true, c54History: [] },
+          { code: '00923', label: '00923', name: '群益台ESG低碳50', lots: 11, divPerShare: 3.05, avgDiv: 1.894, months: [3,9], isJanOldBonus: false, lastExDate: '2026-08-18', lastPayDate: '2026-09-11', lastPrice: 31.99, estYieldPct: 19.07, source: 'LIVE', history: [], c54Pct: 22.5, c54LatestPct: 0, c54AvgPct: 22.5, c5aPct: 0, eqPct: 0, capPct: 77.5, c54ExDate: '2026-08-18', c54Source: 'TWSE官方公告', c54Auto: true, c54History: [] },
+          { code: '0052', label: '0052', name: '富邦科技', lots: 20, divPerShare: 1.199, avgDiv: 1.199, months: [5], isJanOldBonus: false, lastExDate: '2026-04-21', lastPayDate: '2026-05-15', lastPrice: 52.20, estYieldPct: 2.30, source: 'LIVE', history: [], c54Pct: 19.85, c54LatestPct: 19.85, c54AvgPct: 19.85, c5aPct: 0, eqPct: 0, capPct: 80.15, c54ExDate: '2026-04-20', c54Source: 'TWSE官方公告', c54Auto: true, c54History: [] },
         ],
       },
 
@@ -324,6 +327,8 @@ window.Defaults = (function () {
     const months = Array.isArray(e.months)
       ? [...new Set(e.months.map(m => parseInt(m, 10)).filter(m => m >= 1 && m <= 12))].sort((a, b) => a - b)
       : [1, 4, 7, 10];
+    const parseOptPct = v => (v === null || v === undefined || v === '') ? null : Math.max(0, Math.min(100, Number(v)));
+    const c54Pct = parseOptPct(e.c54Pct);
     return {
       code: String(e.code || '').trim().toUpperCase(),
       label: String(e.label || e.code || '').trim(),
@@ -339,6 +344,16 @@ window.Defaults = (function () {
       estYieldPct: Number(e.estYieldPct) || 0,
       source: String(e.source || '預設'),
       history: Array.isArray(e.history) ? e.history.slice(0, 8) : [],
+      c54Pct: Number.isFinite(c54Pct) ? c54Pct : null,
+      c54LatestPct: Number.isFinite(parseOptPct(e.c54LatestPct)) ? parseOptPct(e.c54LatestPct) : null,
+      c54AvgPct: Number.isFinite(parseOptPct(e.c54AvgPct)) ? parseOptPct(e.c54AvgPct) : null,
+      c5aPct: Math.max(0, Math.min(100, Number(e.c5aPct) || 0)),
+      eqPct: Math.max(0, Math.min(100, Number(e.eqPct) || 0)),
+      capPct: Math.max(0, Math.min(100, Number(e.capPct) || 0)),
+      c54ExDate: String(e.c54ExDate || ''),
+      c54Source: String(e.c54Source || (c54Pct !== null ? '手動設定' : '尚未揭露(預設)')),
+      c54Auto: e.c54Auto !== false,
+      c54History: Array.isArray(e.c54History) ? e.c54History.slice(0, 12) : [],
     };
   }
 

@@ -558,33 +558,99 @@ window.Engines = (function () {
   function computeDividendsAndTax(dividendConfig) {
     const cfg = dividendConfig || {};
     const etfs = cfg.etfs || [];
-    const postTarget = etfs.find(e => e.code === cfg.postSwapTargetCode) || etfs[0] || { code: '00406A', divPerShare: 0.138 };
+    const postTarget = etfs.find(e => e.code === cfg.postSwapTargetCode) || etfs[0] || { code: '00406A', divPerShare: 0.138, c54Pct: null };
     const postLots = Math.max(0, Number(cfg.postSwapLots406A) || 0);
     const postMonthly = Math.round(postLots * 1000 * (Number(postTarget.divPerShare) || 0));
 
-    const c54 = Math.max(0, Math.min(1, (Number(cfg.c54RatioPct) || 50) / 100));
+    const fallbackC54Pct = Math.max(0, Math.min(100, Number(cfg.c54RatioPct) || 50));
+    const usePerEtf = (cfg.c54CalcMode || 'perEtf') === 'perEtf';
     const taxRate = Math.max(0, Math.min(0.4, (Number(cfg.taxRatePct) || 5) / 100));
 
-    const calcSingleNhi = amt => (amt * c54 >= 20000 ? Math.round(amt * c54 * 0.0211) : 0);
+    const getEffC54Pct = etf => {
+      if (!usePerEtf) return fallbackC54Pct;
+      if (etf && etf.c54Pct !== null && etf.c54Pct !== undefined && Number.isFinite(Number(etf.c54Pct))) {
+        return Math.max(0, Math.min(100, Number(etf.c54Pct)));
+      }
+      return fallbackC54Pct;
+    };
+    const isUsingFallback = etf => !usePerEtf || !(etf && etf.c54Pct !== null && etf.c54Pct !== undefined && Number.isFinite(Number(etf.c54Pct)));
 
-    // Jan double-bonus from old holdings marked isJanOldBonus
+    // Taiwan 2nd-Gen NHI (2.11%) applies to single-payout domestic dividend (54C) + domestic interest (5A) >= NT$20,000
+    const calcSingleNhi = (amt, c54Pct, c5aPct = 0) => {
+      const ratio = Math.min(1, (Math.max(0, c54Pct) + Math.max(0, c5aPct)) / 100);
+      const base = amt * ratio;
+      return base >= 20000 ? Math.round(base * 0.0211) : 0;
+    };
+
+    const postC54Pct = getEffC54Pct(postTarget);
+    const postC5aPct = usePerEtf ? (Number(postTarget.c5aPct) || 0) : 0;
+
+    // Jan double-bonus from old holdings marked isJanOldBonus (exact per-ETF 54C & NHI!)
     let janOldBonus = 0;
+    let janOldBonus54C = 0;
     let janOldBonusNhi = 0;
     const janOldBonusItems = [];
     etfs.forEach(e => {
       if (e.isJanOldBonus && e.lots > 0 && e.divPerShare > 0) {
         const pay = Math.round(e.lots * 1000 * e.divPerShare);
+        const pct = getEffC54Pct(e);
+        const c5a = usePerEtf ? (Number(e.c5aPct) || 0) : 0;
+        const t54 = Math.round(pay * (pct / 100));
+        const nhi = calcSingleNhi(pay, pct, c5a);
         janOldBonus += pay;
-        janOldBonusNhi += calcSingleNhi(pay);
-        janOldBonusItems.push({ code: e.code, amount: pay });
+        janOldBonus54C += t54;
+        janOldBonusNhi += nhi;
+        janOldBonusItems.push({ code: e.code, amount: pay, c54Pct: pct, taxable54C: t54, nhi });
       }
     });
 
-    const monthlyPostNhi = calcSingleNhi(postMonthly);
+    const monthlyPost54C = Math.round(postMonthly * (postC54Pct / 100));
+    const monthlyPostNhi = calcSingleNhi(postMonthly, postC54Pct, postC5aPct);
+
+    // Per-ETF detailed 54C & NHI threshold breakdown
+    const etfTaxDetails = etfs.map(e => {
+      const effC54Pct = getEffC54Pct(e);
+      const c5aPct = usePerEtf ? (Number(e.c5aPct) || 0) : 0;
+      const singlePayout = Math.round((Number(e.lots) || 0) * 1000 * (Number(e.divPerShare) || 0));
+      const single54C = Math.round(singlePayout * (effC54Pct / 100));
+      const singleNhi = calcSingleNhi(singlePayout, effC54Pct, c5aPct);
+      const count = Array.isArray(e.months) ? e.months.length : 0;
+      const annualDiv = singlePayout * count;
+      const annual54C = single54C * count;
+      const annualNhi = singleNhi * count;
+      const nhiRatio = Math.min(1, (effC54Pct + c5aPct) / 100);
+      const perLotNhiBase = (Number(e.divPerShare) || 0) * 1000 * nhiRatio;
+      const maxFreeLots = perLotNhiBase > 0 ? Math.floor(19999 / perLotNhiBase) : null; // null = 無上限免二代健保
+      return {
+        code: e.code,
+        name: e.name,
+        lots: e.lots,
+        divPerShare: e.divPerShare,
+        freqCount: count,
+        effC54Pct,
+        c54LatestPct: e.c54LatestPct,
+        c54AvgPct: e.c54AvgPct,
+        c5aPct: Number(e.c5aPct) || 0,
+        eqPct: Number(e.eqPct) || 0,
+        capPct: Number(e.capPct) || 0,
+        c54ExDate: e.c54ExDate || '',
+        c54Source: e.c54Source || '尚未揭露(預設)',
+        usingFallback: isUsingFallback(e),
+        singlePayout,
+        single54C,
+        singleNhi,
+        annualDiv,
+        annual54C,
+        annualNhi,
+        maxFreeLots,
+        isJanOldBonus: e.isJanOldBonus,
+      };
+    });
 
     // 12-month matrix
     const months = [];
     let preAnnual = 0;
+    let preAnnual54C = 0;
     let postNormalAnnual = 0;
     let postActualAnnual = 0;
     let preNhiAnnual = 0;
@@ -594,13 +660,19 @@ window.Engines = (function () {
     for (let m = 1; m <= 12; m++) {
       const perEtf = {};
       let preSum = 0;
+      let pre54C = 0;
       let preNhi = 0;
       etfs.forEach(e => {
         const pays = Array.isArray(e.months) && e.months.includes(m);
         const amt = pays ? Math.round((Number(e.lots) || 0) * 1000 * (Number(e.divPerShare) || 0)) : 0;
         perEtf[e.code] = amt;
         preSum += amt;
-        if (amt > 0) preNhi += calcSingleNhi(amt);
+        if (amt > 0) {
+          const pct = getEffC54Pct(e);
+          const c5a = usePerEtf ? (Number(e.c5aPct) || 0) : 0;
+          pre54C += Math.round(amt * (pct / 100));
+          preNhi += calcSingleNhi(amt, pct, c5a);
+        }
       });
 
       const postNormal = postMonthly;
@@ -610,6 +682,7 @@ window.Engines = (function () {
       const postActualNhi = monthlyPostNhi + bonusNhi;
 
       preAnnual += preSum;
+      preAnnual54C += pre54C;
       postNormalAnnual += postNormal;
       postActualAnnual += postActual;
       preNhiAnnual += preNhi;
@@ -620,6 +693,7 @@ window.Engines = (function () {
         month: m,
         perEtf,
         preSum,
+        pre54C,
         preNhi,
         postNormal,
         postNormalNhi: monthlyPostNhi,
@@ -633,43 +707,59 @@ window.Engines = (function () {
     const preMin = Math.min(...months.map(x => x.preSum));
     const preMax = Math.max(...months.map(x => x.preSum));
 
-    function makeTaxRow(label, totalDiv, nhi, rateUsed, note) {
-      const taxable54C = Math.round(totalDiv * c54);
+    function makeTaxRow(label, totalDiv, taxable54C, nhi, rateUsed, note) {
+      const effC54Pct = totalDiv > 0 ? (taxable54C / totalDiv) * 100 : 0;
       const credit85 = Math.min(80000, Math.round(taxable54C * 0.085));
       const incomeTax = Math.round(taxable54C * rateUsed);
       const netRefund = credit85 - incomeTax - nhi;
       const hitCap = Math.round(taxable54C * 0.085) > 80000;
-      return { label, totalDiv, taxable54C, credit85, incomeTax, nhi, netRefund, hitCap, note };
+      return { label, totalDiv, taxable54C, effC54Pct, credit85, incomeTax, nhi, netRefund, hitCap, note };
     }
 
+    const postNormalAnnual54C = monthlyPost54C * 12;
     const combinedDiv = (cfg.includeJanDoubleBonus ? janOldBonus : 0) + postNormalAnnual;
+    const combined54C = (cfg.includeJanDoubleBonus ? janOldBonus54C : 0) + postNormalAnnual54C;
     const combinedNhi = (cfg.includeJanDoubleBonus ? janOldBonusNhi : 0) + postNormalNhiAnnual;
 
     const taxRows = [
       makeTaxRow(
         '① 12月舊倉除息 (2027/01發)',
         cfg.includeJanDoubleBonus ? janOldBonus : 0,
+        cfg.includeJanDoubleBonus ? janOldBonus54C : 0,
         cfg.includeJanDoubleBonus ? janOldBonusNhi : 0,
         taxRate,
-        cfg.includeJanDoubleBonus ? `含 ${janOldBonusItems.map(x => x.code).join('+')}` : '已關閉雙領舊息'
+        cfg.includeJanDoubleBonus
+          ? janOldBonusItems.map(x => `${x.code}(${x.c54Pct.toFixed(0)}%)`).join('+')
+          : '已關閉雙領舊息'
       ),
       makeTaxRow(
         `② 2027全年 ${postTarget.code} 月配 (常態)`,
         postNormalAnnual,
+        postNormalAnnual54C,
         postNormalNhiAnnual,
         taxRate,
-        monthlyPostNhi > 0 ? '單筆54C≥2萬須繳二代健保' : '單月54C未達2萬免二代健保'
+        `${postTarget.code} 54C=${postC54Pct.toFixed(1)}%${isUsingFallback(postTarget) ? ' (預設)' : ' (實測)'}｜${monthlyPostNhi > 0 ? '單月54C≥2萬須繳二代健保' : '單月54C未達2萬免健保'}`
       ),
       makeTaxRow(
         '★ 2027 年度報稅合計 (①+②)',
         combinedDiv,
+        combined54C,
         combinedNhi,
         taxRate,
-        `依目前邊際稅率 ${Math.round(taxRate * 100)}% 試算`
+        `依 ${Math.round(taxRate * 100)}% 級距與${usePerEtf ? '各標的實測 54C' : `統一 ${fallbackC54Pct}%`} 精算`
+      ),
+      makeTaxRow(
+        '對照：若維持舊倉不換股 (全年)',
+        preAnnual,
+        preAnnual54C,
+        preNhiAnnual,
+        taxRate,
+        `舊倉加權 54C = ${preAnnual > 0 ? ((preAnnual54C / preAnnual) * 100).toFixed(1) : '0.0'}%`
       ),
       makeTaxRow(
         '對照：若 2027 為 0% 免稅級距',
         combinedDiv,
+        combined54C,
         combinedNhi,
         0,
         '全額享受 8.5% 退稅紅利'
@@ -677,6 +767,7 @@ window.Engines = (function () {
       makeTaxRow(
         '對照：若 2027 升至 12% 稅率',
         combinedDiv,
+        combined54C,
         combinedNhi,
         0.12,
         '稅率高於 8.5%，呈現淨補稅'
@@ -685,12 +776,16 @@ window.Engines = (function () {
 
     return {
       postTarget,
+      postC54Pct,
       postMonthly,
       janOldBonus,
+      janOldBonus54C,
       janOldBonusNhi,
       janOldBonusItems,
+      etfTaxDetails,
       months,
       preAnnual,
+      preAnnual54C,
       preMonthlyAvg: Math.round(preAnnual / 12),
       preMin,
       preMax,

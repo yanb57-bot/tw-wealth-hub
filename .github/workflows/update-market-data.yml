@@ -31,7 +31,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/live-snapshot.json data/tw-all-quotes.json
+          git add data/live-snapshot.json data/tw-all-quotes.json data/tw-etf-54c.json
           if git diff --cached --quiet; then
             echo "No market data changes to commit."
           else

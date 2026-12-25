@@ -12,6 +12,8 @@
     deferredInstallPrompt: null,
     isSyncing: false,
     lastSyncMs: 0,
+    c54QueryCode: '',
+    c54QueryResult: null,
 
     init() {
       this.state = this.loadState();
@@ -22,7 +24,7 @@
       this.render();
       this.setupAutoRefresh();
 
-      // Automatically fetch latest live quotes, dividends, and CBC rates on app open!
+      // Automatically fetch latest live quotes, dividends, 54C ratios, and CBC rates on app open!
       if (this.state.syncConfig.autoSyncOnOpen !== false) {
         this.triggerSync(false, true);
       }
@@ -101,7 +103,7 @@
       const mainEl = document.getElementById('appMain');
       if (tab === 'overview') mainEl.innerHTML = window.ViewsOverview.render(this.state, computed);
       else if (tab === 'stocks') mainEl.innerHTML = window.ViewsStocks.render(this.state, computed);
-      else if (tab === 'clash') mainEl.innerHTML = window.ViewsClash.render(this.state, computed);
+      else if (tab === 'clash') mainEl.innerHTML = window.ViewsClash.render(this.state, computed, { c54QueryCode: this.c54QueryCode, c54QueryResult: this.c54QueryResult });
       else if (tab === 'loans') mainEl.innerHTML = window.ViewsLoans.render(this.state, computed, this.loanUndoStack.length);
       else if (tab === 'ledger') mainEl.innerHTML = window.ViewsLedger.render(this.state, computed);
     },
@@ -133,22 +135,40 @@
       }
     },
 
-    async triggerSync(deepFinMind = false, silent = false) {
+    async triggerSync(deepFinMind = false, silent = false, force54c = false) {
       if (this.isSyncing) return;
       this.isSyncing = true;
       this.renderSyncPill();
       try {
-        const res = await window.LiveSync.syncAllLive(this.state, { deepFinMind });
+        const res = await window.LiveSync.syncAllLive(this.state, { deepFinMind, force54c });
         this.lastSyncMs = Date.now();
         this.saveAndRender();
         if (!silent) {
-          this.toast(`✅ 已更新 ${res.stocks} 檔持股、${res.etfs} 檔配息${res.cbc ? '與央行最新利率' : ''}（${res.source}）`, 'ok');
+          this.toast(`✅ 已更新 ${res.stocks} 檔持股、${res.etfs} 檔配息、${res.c54Count} 檔 54C 占比${res.cbc ? '與央行最新利率' : ''}（${res.source}）`, 'ok');
         }
       } catch (err) {
         if (!silent) this.toast(`同步發生錯誤：${err.message}`, 'warn');
       } finally {
         this.isSyncing = false;
         this.renderSyncPill();
+      }
+    },
+
+    async run54cLookup(rawCode) {
+      const code = String(rawCode || '').trim().toUpperCase();
+      if (!code) return this.toast('請輸入股票或 ETF 代號', 'warn');
+      this.c54QueryCode = code;
+      try {
+        const res = await window.LiveSync.lookup54c(code, this.state);
+        this.c54QueryResult = res;
+        this.render();
+        if (res.c54LatestPct !== null && res.c54LatestPct !== undefined) {
+          this.toast(`✅ ${res.code} ${res.name}｜最新 54C ${res.c54LatestPct}% · 年均 ${res.c54AvgPct}%`, 'ok');
+        } else {
+          this.toast(`⚠️ ${res.code} 目前證交所尚未揭露配息組成占比`, 'info');
+        }
+      } catch (err) {
+        this.toast(`查詢 54C 失敗：${err.message}`, 'danger');
       }
     },
 
@@ -470,6 +490,14 @@
         } else if (el.dataset.divcfg) {
           const k = el.dataset.divcfg;
           this.state.dividendConfig[k] = el.type === 'number' || k === 'clashYear' ? Number(el.value) : el.value;
+          if (k === 'c54SyncBasis') {
+            const basis = el.value;
+            this.state.dividendConfig.etfs.forEach(etf => {
+              if (etf.c54Auto !== false && etf.c54LatestPct !== null && etf.c54LatestPct !== undefined) {
+                etf.c54Pct = basis === 'latest' ? etf.c54LatestPct : (etf.c54AvgPct ?? etf.c54LatestPct);
+              }
+            });
+          }
           this.saveAndRender();
         } else if (el.dataset.divcfgBool) {
           this.state.dividendConfig[el.dataset.divcfgBool] = el.checked;
@@ -480,6 +508,21 @@
             etf[el.dataset.field] = Math.max(0, Number(el.value) || 0);
             if (etf.lastPrice > 0 && etf.months.length > 0) {
               etf.estYieldPct = Number(((etf.divPerShare * etf.months.length / etf.lastPrice) * 100).toFixed(2));
+            }
+            this.saveAndRender();
+          }
+        } else if (el.dataset.etfC54 !== undefined) {
+          const etf = this.state.dividendConfig.etfs[Number(el.dataset.etfC54)];
+          if (etf) {
+            const raw = el.value.trim();
+            if (raw === '') {
+              etf.c54Pct = null;
+              etf.c54Auto = true;
+              etf.c54Source = '尚未揭露(預設)';
+            } else {
+              etf.c54Pct = Math.max(0, Math.min(100, Number(raw) || 0));
+              etf.c54Auto = false;
+              etf.c54Source = '手動調整';
             }
             this.saveAndRender();
           }
@@ -506,6 +549,14 @@
         }
       });
 
+      // Enter key triggers live 54C lookup
+      document.addEventListener('keydown', e => {
+        if (e.key === 'Enter' && e.target?.id === 'c54LookupInput') {
+          e.preventDefault();
+          this.run54cLookup(e.target.value);
+        }
+      });
+
       // Live slider drag for CBC stress test
       document.addEventListener('input', e => {
         if (e.target.type === 'range' && e.target.dataset.loanparam === 'stressSteps') {
@@ -523,6 +574,37 @@
         case 'sync-all-deep':
           this.triggerSync(true, false);
           break;
+        case 'sync-all-54c':
+          this.triggerSync(false, false, true);
+          break;
+        case 'lookup-54c': {
+          const inp = document.getElementById('c54LookupInput');
+          this.run54cLookup(inp ? inp.value : '');
+          break;
+        }
+        case 'quick-lookup-54c':
+          this.run54cLookup(el.dataset.code || '');
+          break;
+        case 'apply-queried-54c': {
+          const q = this.c54QueryResult;
+          if (!q || q.c54LatestPct === null || q.c54LatestPct === undefined) break;
+          const basis = el.dataset.basis || 'avg';
+          let etf = this.state.dividendConfig.etfs.find(x => x.code === q.code);
+          if (!etf) {
+            etf = window.Defaults.normalizeEtf({ code: q.code, label: q.code, name: q.name || q.code, lots: 1, divPerShare: q.history?.[0]?.amt || 0, months: [1, 4, 7, 10] });
+            this.state.dividendConfig.etfs.push(etf);
+            window.LiveSync.lookupSymbol(q.code, this.state).then(sym => {
+              if (sym.price) etf.lastPrice = sym.price;
+              if (sym.latestDiv) etf.divPerShare = sym.latestDiv;
+              if (sym.payoutMonths?.length) etf.months = sym.payoutMonths;
+              this.saveAndRender();
+            }).catch(() => {});
+          }
+          window.LiveSync.apply54cToEtf(etf, q, basis, true);
+          this.saveAndRender();
+          this.toast(`⚡ 已將 ${q.code} 的 54C 占比更新為 ${etf.c54Pct}%`, 'ok');
+          break;
+        }
         case 'open-settings':
           window.Modals.openSettingsModal(this, 'sync');
           break;

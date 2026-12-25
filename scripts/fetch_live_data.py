@@ -316,7 +316,7 @@ def fetch_yahoo_symbol(code, market):
 
 
 def fetch_finmind_dividends(code):
-    """Fetch accurate cash dividend history with official payment dates from FinMind."""
+    """Fetch accurate cash dividend history with official payment dates & earnings 54C ratio from FinMind."""
     start_date = (NOW_TPE - timedelta(days=740)).strftime("%Y-%m-%d")
     url = f"https://api.finmindtrade.com/api/v4/data?dataset=TaiwanStockDividend&data_id={urllib.parse.quote(code)}&start_date={start_date}"
     try:
@@ -324,12 +324,12 @@ def fetch_finmind_dividends(code):
         rows = d.get("data") or []
         out = []
         for r in rows:
-            amt = (
-                (parse_float(r.get("CashEarningsDistribution")) or 0)
-                + (parse_float(r.get("CashStatutorySurplus")) or 0)
-            )
+            earn = parse_float(r.get("CashEarningsDistribution")) or 0.0
+            surp = parse_float(r.get("CashStatutorySurplus")) or 0.0
+            amt = earn + surp
             if amt <= 0:
-                amt = parse_float(r.get("CashDividend")) or 0
+                amt = parse_float(r.get("CashDividend")) or 0.0
+                earn = amt
             ex_d = str(r.get("CashExDividendTradingDate") or r.get("date") or "").strip()[:10]
             pay_d = str(r.get("CashDividendPaymentDate") or "").strip()[:10]
             if amt > 0 and ex_d and re.match(r"^\d{4}-\d{2}-\d{2}$", ex_d):
@@ -338,16 +338,108 @@ def fetch_finmind_dividends(code):
                         pay_d = (datetime.strptime(ex_d, "%Y-%m-%d") + timedelta(days=26)).strftime("%Y-%m-%d")
                     except Exception:
                         pay_d = ""
+                earn_pct = round((earn / amt) * 100, 2) if amt > 0 else 100.0
                 out.append({
                     "exDate": ex_d,
                     "payDate": pay_d,
                     "div": round(amt, 4),
+                    "earnPct": earn_pct,
                     "source": "FinMind",
                 })
         out.sort(key=lambda x: x["exDate"], reverse=True)
         return out
     except Exception:
         return []
+
+
+def fetch_twse_etf_54c():
+    """Fetch official TWSE ETFortune distribution composition (54C, 5A, equalization, capital gain) for all listed ETFs."""
+    etf_map = {}
+    try:
+        html = http_get("https://www.twse.com.tw/zh/ETFortune/dividendList", timeout=15)
+        trs = re.findall(r"<tr[^>]*>(.*?)</tr>", html, flags=re.S | re.I)
+        raw_by_code = {}
+        names_by_code = {}
+        for tr in trs:
+            tds = re.findall(r"<td[^>]*>(.*?)</td>", tr, flags=re.S | re.I)
+            if len(tds) < 7:
+                continue
+            code = re.sub(r"<[^>]+>", "", tds[0]).strip().upper()
+            name = re.sub(r"<[^>]+>", "", tds[1]).strip()
+            ex_raw = re.sub(r"<[^>]+>", "", tds[2]).strip()
+            pay_raw = re.sub(r"<[^>]+>", "", tds[4]).strip()
+            amt = parse_float(re.sub(r"<[^>]+>", "", tds[5]).strip())
+            m_pct = re.search(r'<div class="percentage-data"[^>]*>(.*)', tds[6], flags=re.S | re.I)
+            if not code or not m_pct:
+                continue
+            names_by_code[code] = name
+            txt = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m_pct.group(1))).strip()
+            m_div = re.search(r"股利所得占比\s*([\d.]+)\s*%", txt)
+            if not m_div:
+                continue
+            m_int = re.search(r"利息所得占比\s*([\d.]+)\s*%", txt)
+            m_eq = re.search(r"收益平準金占比\s*([\d.]+)\s*%", txt)
+            m_cap = re.search(r"已實現資本利得占比\s*([\d.]+)\s*%", txt)
+            m_oth = re.search(r"其他所得占比\s*([\d.]+)\s*%", txt)
+            ex_iso = roc_to_iso(ex_raw)
+            pay_iso = roc_to_iso(pay_raw)
+            raw_by_code.setdefault(code, []).append({
+                "exDate": ex_iso or ex_raw,
+                "payDate": pay_iso or pay_raw,
+                "amt": round(amt, 4) if amt is not None else None,
+                "c54": round(float(m_div.group(1)), 2),
+                "c5a": round(float(m_int.group(1)), 2) if m_int else 0.0,
+                "eq": round(float(m_eq.group(1)), 2) if m_eq else 0.0,
+                "cap": round(float(m_cap.group(1)), 2) if m_cap else 0.0,
+                "other": round(float(m_oth.group(1)), 2) if m_oth else 0.0,
+            })
+
+        for code, rows in raw_by_code.items():
+            # Deduplicate by exDate & sort newest first
+            dedup = {}
+            for r in rows:
+                if r["exDate"] not in dedup:
+                    dedup[r["exDate"]] = r
+            ordered = sorted(dedup.values(), key=lambda x: x["exDate"], reverse=True)
+            latest = ordered[0]
+            # Trailing 12-month average (or all available within ~370d of latest)
+            try:
+                latest_dt = datetime.strptime(latest["exDate"], "%Y-%m-%d")
+                cutoff = latest_dt - timedelta(days=370)
+                recent = [r for r in ordered if len(r["exDate"]) == 10 and datetime.strptime(r["exDate"], "%Y-%m-%d") >= cutoff]
+            except Exception:
+                recent = ordered[:12]
+            if not recent:
+                recent = ordered[:1]
+
+            c54_avg = round(sum(r["c54"] for r in recent) / len(recent), 2)
+            c5a_avg = round(sum(r["c5a"] for r in recent) / len(recent), 2)
+            eq_avg = round(sum(r["eq"] for r in recent) / len(recent), 2)
+            cap_avg = round(sum(r["cap"] for r in recent) / len(recent), 2)
+            oth_avg = round(sum(r["other"] for r in recent) / len(recent), 2)
+
+            etf_map[code] = {
+                "code": code,
+                "name": names_by_code.get(code, code),
+                "c54LatestPct": latest["c54"],
+                "c54AvgPct": c54_avg,
+                "c5aLatestPct": latest["c5a"],
+                "c5aAvgPct": c5a_avg,
+                "eqLatestPct": latest["eq"],
+                "eqAvgPct": eq_avg,
+                "capLatestPct": latest["cap"],
+                "capAvgPct": cap_avg,
+                "otherLatestPct": latest["other"],
+                "otherAvgPct": oth_avg,
+                "latestExDate": latest["exDate"],
+                "count1y": len(recent),
+                "source": "TWSE官方公告",
+                "history": ordered[:12],
+            }
+        print(f"[TWSE 54C] parsed official 54C composition for {len(etf_map)} ETFs")
+    except Exception as e:
+        print(f"[TWSE 54C] error: {e}")
+    return etf_map
 
 
 def infer_payout_months(div_history):
@@ -494,6 +586,63 @@ def fetch_cbc_data():
     return {"history": history, "latestNews": news, "sourceName": "中央銀行官網 (自動排程同步)"}
 
 
+def build_c54_info_for_symbol(code, name, twse_54c_map, fm_divs):
+    """Build authoritative 54C composition record for any Taiwan ETF or individual stock."""
+    if code in twse_54c_map:
+        return twse_54c_map[code]
+
+    # Overseas bond ETFs (suffix B) or known US/global equity ETFs: overseas income = 0% 54C
+    is_etf = code.startswith("00")
+    if is_etf and (code.endswith("B") or any(k in (name or "") for k in ("美債", "公司債", "投等債", "非投等債", "美股", "NASDAQ", "FANG", "MAG7", "S&P", "美國", "日本", "全球"))):
+        return {
+            "code": code,
+            "name": name,
+            "c54LatestPct": 0.0,
+            "c54AvgPct": 0.0,
+            "c5aLatestPct": 0.0,
+            "c5aAvgPct": 0.0,
+            "eqLatestPct": 0.0,
+            "eqAvgPct": 0.0,
+            "capLatestPct": 0.0,
+            "capAvgPct": 0.0,
+            "otherLatestPct": 100.0,
+            "otherAvgPct": 100.0,
+            "latestExDate": fm_divs[0]["exDate"] if fm_divs else "",
+            "count1y": len(fm_divs[:12]),
+            "source": "海外所得(免54C/免二代健保)",
+            "history": [],
+        }
+
+    # Individual Taiwan stocks: earnings distribution = 54C, capital surplus = 0% 54C
+    if not is_etf and fm_divs:
+        recent = fm_divs[:4]
+        latest_pct = round(recent[0].get("earnPct", 100.0), 2)
+        avg_pct = round(sum(r.get("earnPct", 100.0) for r in recent) / len(recent), 2)
+        return {
+            "code": code,
+            "name": name,
+            "c54LatestPct": latest_pct,
+            "c54AvgPct": avg_pct,
+            "c5aLatestPct": 0.0,
+            "c5aAvgPct": 0.0,
+            "eqLatestPct": 0.0,
+            "eqAvgPct": 0.0,
+            "capLatestPct": round(100.0 - latest_pct, 2),
+            "capAvgPct": round(100.0 - avg_pct, 2),
+            "otherLatestPct": 0.0,
+            "otherAvgPct": 0.0,
+            "latestExDate": recent[0]["exDate"],
+            "count1y": len(recent),
+            "source": "FinMind盈餘配息占比",
+            "history": [
+                {"exDate": r["exDate"], "payDate": r.get("payDate", ""), "amt": r["div"], "c54": r.get("earnPct", 100.0), "c5a": 0.0, "eq": 0.0, "cap": round(100.0 - r.get("earnPct", 100.0), 2), "other": 0.0}
+                for r in recent
+            ],
+        }
+
+    return None
+
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     data_dir = os.path.join(root, "data")
@@ -502,6 +651,7 @@ def main():
     all_quotes = fetch_twse_tpex_all()
     mis_map, taiex = fetch_twse_mis(TRACKED_SYMBOLS, all_quotes)
     upcoming_divs = fetch_twse_upcoming_dividends()
+    twse_54c_map = fetch_twse_etf_54c()
     cbc = fetch_cbc_data()
 
     symbols_data = {}
@@ -547,6 +697,8 @@ def main():
         if price and price > 0 and latest_div and months:
             est_yield = round((latest_div * len(months) / price) * 100, 2)
 
+        c54_info = build_c54_info_for_symbol(code, name, twse_54c_map, fm_divs)
+
         symbols_data[code] = {
             "code": code,
             "name": name,
@@ -564,6 +716,7 @@ def main():
             "payoutMonths": months,
             "estYieldPct": est_yield,
             "divHistory": merged_divs[:8],
+            "c54": c54_info,
             "source": "TWSE即時" if (mis and mis.get("isLiveTrade")) else ("TWSE/TPEx收盤" if q else "Yahoo"),
         }
 
@@ -573,7 +726,7 @@ def main():
     market_open = (wd < 5) and (900 <= hhmm <= 1335)
 
     snapshot = {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "updatedAt": NOW_TPE.isoformat(),
         "updatedAtDisplay": NOW_TPE.strftime("%Y/%m/%d %H:%M:%S"),
         "tradeDate": NOW_TPE.strftime("%Y-%m-%d"),
@@ -596,7 +749,21 @@ def main():
             "quotes": all_quotes,
         }, f, ensure_ascii=False, separators=(",", ":"))
 
-    print(f"Wrote {snap_path} ({os.path.getsize(snap_path)} bytes) and {all_path} ({os.path.getsize(all_path)} bytes)")
+    c54_path = os.path.join(data_dir, "tw-etf-54c.json")
+    with open(c54_path, "w", encoding="utf-8") as f:
+        json.dump({
+            "updatedAt": NOW_TPE.isoformat(),
+            "updatedAtDisplay": NOW_TPE.strftime("%Y/%m/%d %H:%M:%S"),
+            "source": "TWSE e添富官方收益分配組成",
+            "count": len(twse_54c_map),
+            "etfs": twse_54c_map,
+        }, f, ensure_ascii=False, separators=(",", ":"))
+
+    print(
+        f"Wrote {snap_path} ({os.path.getsize(snap_path)} bytes), "
+        f"{all_path} ({os.path.getsize(all_path)} bytes), "
+        f"{c54_path} ({os.path.getsize(c54_path)} bytes)"
+    )
 
 
 if __name__ == "__main__":
