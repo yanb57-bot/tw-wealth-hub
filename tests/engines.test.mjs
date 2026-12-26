@@ -1,0 +1,337 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+
+function loadEngines() {
+  const code = fs.readFileSync(path.join(repoRoot, 'js', 'engines.js'), 'utf8');
+  const win = {};
+  new Function('window', code)(win);
+  return win.Engines;
+}
+
+const E = loadEngines();
+
+// =========================================================================
+// 1. Taiwan Tick Size & Price Formatting
+// =========================================================================
+test('getTwTickSize follows official TWSE/TPEx tick rules for ETFs and stocks', () => {
+  assert.equal(E.getTwTickSize(25.5, 'ETF'), 0.01);
+  assert.equal(E.getTwTickSize(49.99, 'ETF'), 0.01);
+  assert.equal(E.getTwTickSize(50, 'ETF'), 0.05);
+  assert.equal(E.getTwTickSize(120, 'ETF'), 0.05);
+
+  assert.equal(E.getTwTickSize(8.5, 'STOCK'), 0.01);
+  assert.equal(E.getTwTickSize(25, 'STOCK'), 0.05);
+  assert.equal(E.getTwTickSize(75, 'STOCK'), 0.1);
+  assert.equal(E.getTwTickSize(220, 'STOCK'), 0.5);
+  assert.equal(E.getTwTickSize(650, 'STOCK'), 1);
+  assert.equal(E.getTwTickSize(1050, 'STOCK'), 5);
+});
+
+test('roundToTwTick and fmtPrice align cleanly to legal tick steps', () => {
+  assert.equal(E.roundToTwTick(89.23, 'ETF'), 89.25);
+  assert.equal(E.roundToTwTick(26.156, 'ETF'), 26.16);
+  assert.equal(E.roundToTwTick(1052.4, 'STOCK'), 1050);
+  assert.equal(E.roundToTwTick(1053.0, 'STOCK'), 1055);
+  assert.equal(E.fmtPrice(89.2, 'ETF'), '89.20');
+  assert.equal(E.fmtPrice(1055, 'STOCK'), '1055');
+});
+
+// =========================================================================
+// 2. Adjusted High H', Defense Tranches, Re-entry Paths & Signal Priority
+// =========================================================================
+test('calcAdjustedHigh accounts for forward split ratio and cash dividend', () => {
+  // 200 / 2 - 1.5 = 98.5
+  const hAdj = E.calcAdjustedHigh({ type: 'ETF', refHigh: 200, splitRatio: 2, div: 1.5, price: 95 });
+  assert.equal(hAdj, 98.5);
+});
+
+test('getDefenseTranches splits defense shares across 3 batches and flags triggered tranches', () => {
+  const stock = {
+    code: '0050', name: '元大台灣50', type: 'ETF',
+    shares: 10000, avgCost: 80, refHigh: 100, price: 92.5, ma20: 95,
+    div: 0, splitRatio: 1, corePct: 50, defPct: 30, gridPct: 20,
+    defenseModel: 'standard',
+    grid: { upper: 105, lower: 90, count: 6, sharesPerGrid: 200, discount: 0.28, minFee: 1 },
+  };
+  const tranches = E.getDefenseTranches(stock);
+  assert.equal(tranches.length, 3);
+  assert.deepEqual(tranches.map(t => t.dropPct), [-4, -7, -10]);
+  assert.deepEqual(tranches.map(t => t.triggerPrice), [96, 93, 90]);
+  assert.equal(tranches.reduce((s, t) => s + t.shares, 0), 3000);
+  assert.deepEqual(tranches.map(t => t.triggered), [true, true, false]);
+
+  const sig = E.getStockSignal(stock);
+  assert.equal(sig.level, 'defense');
+  assert.match(sig.label, /2\/3/);
+
+  const reentry = E.getReentryPaths(stock);
+  assert.equal(reentry.pathC, 98.5); // H' * 98.5% anti-sell-early escape hatch
+  assert.deepEqual(reentry.pathA.map(p => p.dropPct), [-12, -16, -20]);
+});
+
+test('getDefenseTranches uses highvol thresholds (-6/-10/-15%) for high volatility model', () => {
+  const stock = {
+    code: '2330', name: '台積電', type: 'STOCK',
+    shares: 1000, avgCost: 900, refHigh: 1000, price: 980, ma20: 970,
+    div: 0, splitRatio: 1, corePct: 45, defPct: 35, gridPct: 20,
+    defenseModel: 'highvol',
+    grid: { upper: 1050, lower: 950, count: 6, sharesPerGrid: 100, discount: 0.28, minFee: 1 },
+  };
+  const tranches = E.getDefenseTranches(stock);
+  assert.deepEqual(tranches.map(t => t.dropPct), [-6, -10, -15]);
+  assert.equal(tranches[0].triggerPrice, 940);
+  assert.equal(E.getStockSignal(stock).level, 'ok');
+});
+
+// =========================================================================
+// 3. Spiderweb Grid Metrics & Friction Cost
+// =========================================================================
+test('calcSpiderwebMetrics computes fees, ETF vs STOCK tax, minFee=0, and defense conflict', () => {
+  const etfStock = {
+    code: '0050', name: '元大台灣50', type: 'ETF',
+    shares: 10000, avgCost: 80, refHigh: 100, price: 90, ma20: 90,
+    div: 0, splitRatio: 1, corePct: 50, defPct: 30, gridPct: 20,
+    defenseModel: 'standard',
+    grid: { upper: 100, lower: 90, count: 5, sharesPerGrid: 1000, discount: 0.28, minFee: 0 },
+  };
+  const m = E.calcSpiderwebMetrics(etfStock);
+  assert.equal(m.minFee, 0); // Regression test for minFee=0 falsy bug
+  assert.equal(m.effectiveGrids, 5);
+  assert.equal(m.isOddLot, false);
+  assert.equal(m.rangeConflict, true); // lower 90 < def1Price 96
+  // ETF sell tax is 0.1%
+  const expectedSellTax = Math.floor((m.avgPrice + m.avgStep) * 1000 * 0.001);
+  assert.equal(m.sellTax, expectedSellTax);
+  assert.equal(m.netProfit, m.grossProfit - m.totalFriction);
+
+  // Regular stock sell tax is 0.3%
+  const regularStock = { ...etfStock, type: 'STOCK' };
+  const mStock = E.calcSpiderwebMetrics(regularStock);
+  assert.equal(mStock.sellTax, Math.floor((mStock.avgPrice + mStock.avgStep) * 1000 * 0.003));
+  assert.ok(mStock.sellTax > m.sellTax);
+});
+
+test('smartAllocateStock avoids defense conflict and respects minFee threshold', () => {
+  const raw = {
+    code: '00878', name: '國泰永續高股息', type: 'ETF', category: '高息防禦',
+    shares: 20000, avgCost: 20, refHigh: 23, price: 22, ma20: 21.8,
+    div: 0, splitRatio: 1, corePct: 50, defPct: 30, gridPct: 20,
+    defenseModel: 'standard',
+    grid: { upper: 23, lower: 19, count: 6, sharesPerGrid: 100, discount: 0.28, minFee: 20 },
+  };
+  const allocated = E.smartAllocateStock(raw);
+  const metrics = E.calcSpiderwebMetrics(allocated);
+  assert.equal(allocated.corePct, 60);
+  assert.equal(metrics.rangeConflict, false);
+  assert.equal(metrics.hitMinFee, false);
+});
+
+// =========================================================================
+// 4. Loan Amortization, Grace Period, Revolving & CBC Rate Adjustments
+// =========================================================================
+test('pmt and buildAmortizationSchedule fully amortize principal to 0 on final period', () => {
+  // NT$10,000,000, 2.4% annual (0.2%/mo), 240 periods, 24-month grace
+  const loan = {
+    id: 'L1', name: '自住房貸', type: '一般房貸', enabled: true,
+    amount: 10000000, origRate: 2.4, rateType: '機動',
+    startDate: '2025-01-15', totalPeriods: 240, grace: 24, payDay: 15,
+  };
+  const snap = E.computeSingleLoanSnapshot(loan, '2026-06-20', 0);
+  assert.equal(snap.paid, 17);
+  assert.equal(snap.bal, 10000000); // Still in grace period
+  assert.equal(snap.monthly, 20000); // 10,000,000 * 0.002
+  assert.match(snap.status, /寬限期中/);
+
+  const sched = E.buildAmortizationSchedule(snap);
+  assert.equal(sched.isRevolving, false);
+  assert.equal(sched.rows.length, 240);
+  assert.equal(sched.rows[23].isGrace, true);
+  assert.equal(sched.rows[24].isGrace, false);
+  assert.equal(sched.rows[239].balance, 0);
+});
+
+test('computeLoanPaymentForMonth flags graceEndedThisMonth and reacts to CBC float rate hikes', () => {
+  const floatLoan = {
+    id: 'L1', name: '機動房貸', type: '一般房貸', enabled: true,
+    amount: 6000000, origRate: 2.0, rateType: '機動',
+    startDate: '2026-01-15', totalPeriods: 240, grace: 12, payDay: 15,
+  };
+  const fixedLoan = { ...floatLoan, id: 'L2', rateType: '固定' };
+
+  // Month 12 (2027-01): last grace month
+  const m12 = E.computeLoanPaymentForMonth(floatLoan, 2027, 1, 0);
+  assert.equal(m12.status, 'grace');
+  assert.equal(m12.graceEndedThisMonth, false);
+  assert.equal(m12.pay, 10000);
+
+  // Month 13 (2027-02): first amortization month
+  const m13Base = E.computeLoanPaymentForMonth(floatLoan, 2027, 2, 0);
+  assert.equal(m13Base.status, 'amort');
+  assert.equal(m13Base.graceEndedThisMonth, true);
+
+  // +0.5% hike increases floating loan payment, leaves fixed loan unchanged
+  const m13HikeFloat = E.computeLoanPaymentForMonth(floatLoan, 2027, 2, 0.5);
+  const m13HikeFixed = E.computeLoanPaymentForMonth(fixedLoan, 2027, 2, 0.5);
+  assert.ok(m13HikeFloat.pay > m13Base.pay);
+  assert.equal(m13HikeFixed.pay, m13Base.pay);
+});
+
+test('revolving mortgage pays interest only and keeps full principal balance', () => {
+  const rev = {
+    id: 'L3', name: '理財型房貸', type: '理財型房貸', enabled: true,
+    amount: 3000000, origRate: 2.4, rateType: '機動',
+    startDate: '2025-01-10', totalPeriods: 120, grace: 0, payDay: 10,
+  };
+  const snap = E.computeSingleLoanSnapshot(rev, '2026-12-25', 0);
+  assert.equal(snap.bal, 3000000);
+  assert.equal(snap.monthly, 6000);
+  const sched = E.buildAmortizationSchedule(snap);
+  assert.equal(sched.isRevolving, true);
+  assert.equal(sched.monthlyInterest, 6000);
+});
+
+// =========================================================================
+// 5. Dividend Tax (54C), 8.5% Credit Cap (NT$80,000) & 2nd-Gen NHI (2.11%)
+// =========================================================================
+test('computeDividendsAndTax enforces NT$20,000 2nd-Gen NHI threshold and NT$80,000 credit cap', () => {
+  const cfg = {
+    postSwapTargetCode: '00919',
+    postSwapLots406A: 200, // 200 lots * 1000 * 0.5 = NT$100,000/mo -> 1.2M/yr
+    c54CalcMode: 'perEtf',
+    c54RatioPct: 50,
+    taxRatePct: 5,
+    includeJanDoubleBonus: false,
+    etfs: [
+      // 100% 54C: monthly 54C = 100,000 >= 20,000 -> NHI = 2,110/mo, annual 54C = 1,200,000 -> 8.5% credit = 102,000 capped at 80,000
+      { code: '00919', name: '群益台灣精選高息', lots: 200, divPerShare: 0.5, months: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12], c54Pct: 100, c5aPct: 0, isJanOldBonus: false },
+      // 0% 54C (overseas bond ETF): exempt from 2nd-Gen NHI regardless of payout size
+      { code: '00687B', name: '國泰20年美債', lots: 100, divPerShare: 0.35, months: [1, 4, 7, 10], c54Pct: 0, c5aPct: 0, isJanOldBonus: false },
+      // 50% 54C with single payout 30,000 -> 54C = 15,000 < 20,000 -> NHI = 0
+      { code: '00878', name: '國泰永續高股息', lots: 60, divPerShare: 0.5, months: [2, 5, 8, 11], c54Pct: 50, c5aPct: 0, isJanOldBonus: false },
+    ],
+  };
+
+  const res = E.computeDividendsAndTax(cfg);
+  assert.equal(res.postMonthly, 100000);
+  assert.equal(res.postNormalNhiAnnual, Math.round(100000 * 0.0211) * 12);
+
+  const bondDetail = res.etfTaxDetails.find(x => x.code === '00687B');
+  assert.equal(bondDetail.singleNhi, 0);
+  assert.equal(bondDetail.maxFreeLots, null); // Overseas exempt = unlimited lots
+
+  const etf878 = res.etfTaxDetails.find(x => x.code === '00878');
+  assert.equal(etf878.singlePayout, 30000);
+  assert.equal(etf878.single54C, 15000);
+  assert.equal(etf878.singleNhi, 0); // Below 20,000 threshold
+
+  const combinedTaxRow = res.taxRows[2];
+  assert.equal(combinedTaxRow.taxable54C, 1200000);
+  assert.equal(combinedTaxRow.credit85, 80000); // Capped at NT$80,000
+  assert.equal(combinedTaxRow.hitCap, true);
+  assert.equal(combinedTaxRow.incomeTax, 60000); // 1,200,000 * 5%
+});
+
+// =========================================================================
+// 6. Cashflow Clash & Lv.2 Reserve Milestone
+// =========================================================================
+test('computeCashflowClash tracks monthly net cash, Jan double bonus, and Lv.2 reserve month', () => {
+  const state = {
+    loanParams: { baseDate: '2026-12-25', stressSteps: 0, monthlyDividend: 0, kpiDivSource: 'postNormal' },
+    cbcRecords: [],
+    loans: [
+      { id: 'L1', name: '房貸', type: '一般房貸', enabled: true, amount: 3000000, origRate: 2.0, rateType: '固定', startDate: '2026-01-15', totalPeriods: 240, grace: 24, payDay: 15 },
+    ],
+    dividendConfig: {
+      clashYear: 2027,
+      clashMode: 'postActual',
+      deductNhiInClash: true,
+      initialPool: 500000,
+      lv2Threshold: 550000,
+      postSwapTargetCode: '00406A',
+      postSwapLots406A: 200, // 200 * 1000 * 0.1 = 20,000/mo
+      c54CalcMode: 'perEtf',
+      c54RatioPct: 50,
+      taxRatePct: 5,
+      includeJanDoubleBonus: true,
+      etfs: [
+        { code: '00406A', name: '月配測試', lots: 200, divPerShare: 0.1, months: [1,2,3,4,5,6,7,8,9,10,11,12], c54Pct: 50, isJanOldBonus: false },
+        { code: '00919', name: '舊倉加碼', lots: 50, divPerShare: 0.6, months: [1,4,7,10], c54Pct: 40, isJanOldBonus: true },
+      ],
+    },
+  };
+  const divRes = E.computeDividendsAndTax(state.dividendConfig);
+  const loanRes = E.computeLoans(state, divRes);
+  const clash = E.computeCashflowClash(state, divRes, loanRes);
+
+  assert.equal(clash.months.length, 12);
+  assert.equal(clash.months[0].hasJanBonus, true);
+  assert.equal(clash.months[0].grossDiv, 20000 + 30000); // 20k normal + 30k Jan bonus
+  assert.equal(clash.months[0].totalLoanPay, 5000); // 3,000,000 * 2% / 12
+  assert.equal(clash.firstLv2Month, 2); // Month 1 ends at 545,000; Month 2 reaches 560,000 >= 550,000
+  assert.equal(clash.deficitMonths, 0);
+});
+
+// =========================================================================
+// 7. Data Health Diagnostics Engine (computeDataHealth)
+// =========================================================================
+test('computeDataHealth reports healthy green status on weekend with Friday snapshot', () => {
+  const state = {
+    syncConfig: {
+      snapshotUpdatedAt: '2026-12-25T18:30:00+08:00', // Friday evening
+      lastSyncTime: '2026/12/25 18:30',
+    },
+    stocks: [
+      { code: '0050', price: 89.25, div: 0.6, exDate: '2026-07-21' },
+    ],
+    dividendConfig: {
+      postSwapTargetCode: '00919',
+      c54RatioPct: 50,
+      etfs: [
+        { code: '00919', lots: 10, divPerShare: 0.54, c54Pct: 35, lastExDate: '2026-12-16' },
+      ],
+    },
+    cbcOnline: { history: [{ date: '2026-12-18', rate: 2.125 }] },
+  };
+
+  // Sunday afternoon -> 0 trading days elapsed -> NOT stale!
+  const health = E.computeDataHealth(state, '2026-12-27T15:00:00+08:00');
+  assert.equal(health.status, 'ok');
+  assert.equal(health.isStale, false);
+  assert.equal(health.warningCount, 0);
+});
+
+test('computeDataHealth flags stale snapshots, missing 54C, missing ex-dates, and zero prices', () => {
+  const state = {
+    syncConfig: {
+      snapshotUpdatedAt: '2026-12-21T14:15:00+08:00', // Monday
+      lastSyncTime: '2026/12/21 14:15',
+    },
+    stocks: [
+      { code: '2308', price: 0, div: 11.6, exDate: '' },
+    ],
+    dividendConfig: {
+      postSwapTargetCode: '00406A',
+      c54RatioPct: 50,
+      etfs: [
+        { code: '00406A', lots: 10, divPerShare: 0.138, c54Pct: null, lastExDate: '' },
+      ],
+    },
+    cbcOnline: { history: [] },
+  };
+
+  // Thursday -> 3 trading days elapsed -> stale!
+  const health = E.computeDataHealth(state, '2026-12-24T16:00:00+08:00');
+  assert.equal(health.status, 'danger'); // Because price == 0 is danger
+  assert.equal(health.isStale, true);
+  assert.deepEqual(health.missingPriceStocks, ['2308']);
+  assert.deepEqual(health.missingExDateStocks, ['2308']);
+  assert.deepEqual(health.missing54cEtfs, ['00406A']);
+  assert.deepEqual(health.missingEtfExDate, ['00406A']);
+  assert.ok(health.items.some(i => i.category === 'cbc'));
+});

@@ -955,6 +955,7 @@ window.Modals = (function () {
 
     function renderSettings(body) {
       const sc = app.state.syncConfig;
+      const dh = window.Engines.computeDataHealth(app.state);
       body.innerHTML = `
         <div class="subtabs" style="margin-bottom:14px;width:100%;">
           <button type="button" class="subtab-btn ${activeTab === 'sync' ? 'active' : ''}" data-stab="sync">🔄 同步與診斷</button>
@@ -963,6 +964,15 @@ window.Modals = (function () {
         </div>
 
         ${activeTab === 'sync' ? `
+          <div class="callout ${dh.status === 'ok' ? 'ok' : (dh.status === 'danger' ? 'danger' : 'warn')}" style="margin-bottom:12px;">
+            <div style="min-width:0;">
+              <strong>🩺 資料健康狀態：${dh.status === 'ok' ? '全部正常' : `發現 ${dh.warningCount} 項待檢查`}</strong>
+              <div style="font-size:0.78rem;color:var(--text-2);margin-top:2px;">
+                快照距今：${esc(dh.snapshotAgeText)}（${esc(dh.lastSyncDisplay)}）${dh.items.length ? `<br>${dh.items.map(i => `• ${esc(i.title)}`).join('<br>')}` : ''}
+              </div>
+            </div>
+          </div>
+
           <div class="field-grid" style="margin-bottom:12px;">
             <div class="field">
               <label>背景定時自動刷新</label>
@@ -1134,6 +1144,83 @@ window.Modals = (function () {
     });
   }
 
+  // =========================================================================
+  // 8. DATA HEALTH & FRESHNESS DIAGNOSTICS MODAL
+  // =========================================================================
+  function openDataHealthModal(app) {
+    const dh = window.Engines.computeDataHealth(app.state);
+    const statusLabel = dh.status === 'ok'
+      ? '🟢 所有資料狀態健康'
+      : (dh.status === 'danger' ? `🔴 發現 ${dh.warningCount} 項異常（含關鍵缺漏）` : `🟡 發現 ${dh.warningCount} 項資料待檢查`);
+
+    const itemsHtml = dh.items.length
+      ? `<div class="m-list">
+          ${dh.items.map((item, idx) => `
+            <div class="callout ${item.level === 'danger' ? 'danger' : 'warn'}" style="margin-bottom:0;">
+              <div style="min-width:0;">
+                <strong>${item.level === 'danger' ? '🔴' : '🟡'} ${esc(item.title)}</strong>
+                <div style="font-size:0.79rem;color:var(--text-2);margin-top:3px;">${esc(item.detail)}</div>
+              </div>
+              <button type="button" class="btn btn-sm" data-health-jump="${idx}" style="white-space:nowrap;">前往處理 →</button>
+            </div>
+          `).join('')}
+        </div>`
+      : `<div class="callout ok" style="margin-bottom:0;">
+          <span>✅ 行情快照新鮮、持股價格與除息日齊全、配息 54C 占比與央行利率皆正常，目前無任何資料異常。</span>
+        </div>`;
+
+    const bodyHtml = `
+      <div class="callout ${dh.status === 'ok' ? 'ok' : (dh.status === 'danger' ? 'danger' : 'warn')}" style="margin-bottom:12px;">
+        <div style="min-width:0;">
+          <strong>${statusLabel}</strong>
+          <div style="font-size:0.79rem;color:var(--text-2);margin-top:3px;">
+            快照距今：<strong>${esc(dh.snapshotAgeText)}</strong>｜最後同步：${esc(dh.lastSyncDisplay)}<br>
+            來源：${esc(app.state.syncConfig.lastSyncSource || '預設離線資料')}
+          </div>
+        </div>
+      </div>
+
+      ${itemsHtml}
+
+      <div style="font-size:0.75rem;color:var(--text-3);margin-top:12px;line-height:1.5;">
+        💡 判斷規則：系統會自動略過週末休市日（週六、週日顯示週五盤後快照不會誤報過期）；當超過 1 個交易日未更新，或持股缺少有效價格、除息日與 54C 實測占比時，頂欄同步燈號會自動轉黃提醒。
+      </div>
+    `;
+
+    open({
+      title: '🩺 資料健康與新鮮度診斷',
+      bodyHtml,
+      footHtml: `
+        <button type="button" class="btn btn-soft" id="mHealthSyncBtn">🔄 立即重新同步</button>
+        <button type="button" class="btn btn-primary" id="mHealthCloseBtn">關閉</button>
+      `,
+      onMount(body, foot) {
+        body.querySelectorAll('[data-health-jump]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const item = dh.items[Number(btn.dataset.healthJump)];
+            close();
+            if (!item) return;
+            if (item.targetTab === 'settings') {
+              openSettingsModal(app, item.targetSub || 'sync');
+            } else {
+              app.state.ui.activeTab = item.targetTab;
+              if (item.targetSub && app.state.ui.subTabs[item.targetTab] !== undefined) {
+                app.state.ui.subTabs[item.targetTab] = item.targetSub;
+              }
+              app.saveAndRender();
+              window.scrollTo({ top: 0, behavior: 'smooth' });
+            }
+          });
+        });
+        foot.querySelector('#mHealthSyncBtn').addEventListener('click', async () => {
+          close();
+          await app.triggerSync(true, false, true);
+        });
+        foot.querySelector('#mHealthCloseBtn').addEventListener('click', close);
+      },
+    });
+  }
+
   return {
     open,
     close,
@@ -1146,5 +1233,6 @@ window.Modals = (function () {
     openLoanLedgerModal,
     openCbcRecordModal,
     openSettingsModal,
+    openDataHealthModal,
   };
 })();

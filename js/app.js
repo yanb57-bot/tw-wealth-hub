@@ -81,7 +81,8 @@
       const divRes = E.computeDividendsAndTax(this.state.dividendConfig);
       const loanRes = E.computeLoans(this.state, divRes);
       const clashRes = E.computeCashflowClash(this.state, divRes, loanRes);
-      return { portSum, divRes, loanRes, clashRes };
+      const dataHealth = E.computeDataHealth(this.state);
+      return { portSum, divRes, loanRes, clashRes, dataHealth };
     },
 
     render() {
@@ -97,7 +98,7 @@
       this.renderTickerStrip(computed);
 
       // Update Sync Pill
-      this.renderSyncPill();
+      this.renderSyncPill(computed);
 
       // Render Active Tab View
       const mainEl = document.getElementById('appMain');
@@ -113,6 +114,7 @@
       if (!el) return;
       const taiex = this.state.syncConfig.taiex;
       const cbc = this.state.cbcOnline.history?.[0];
+      const dh = computed.dataHealth;
       const taiexHtml = taiex
         ? `<span class="ticker-item tnum">加權指數 <strong class="${taiex.change >= 0 ? 'text-up' : 'text-down'}">${Number(taiex.price).toLocaleString()}</strong> <span class="${taiex.change >= 0 ? 'text-up' : 'text-down'}">(${taiex.change >= 0 ? '+' : ''}${taiex.change} / ${taiex.changePct >= 0 ? '+' : ''}${taiex.changePct}%)</span></span>`
         : `<span class="ticker-item">台股整合戰情</span>`;
@@ -120,15 +122,20 @@
         ? `<span class="ticker-item tnum">央行重貼現率 <strong>${Number(cbc.rate).toFixed(3)}%</strong> (${cbc.date})</span>`
         : '';
       const covHtml = `<span class="ticker-item tnum">配息覆蓋率 <strong class="${computed.loanRes.coveragePct >= 100 ? 'text-ok' : 'text-danger'}">${computed.loanRes.coveragePct.toFixed(1)}%</strong></span>`;
-      const syncHtml = `<span class="text-muted tnum" style="white-space:nowrap;">${this.state.syncConfig.lastSyncTime ? `更新：${this.state.syncConfig.lastSyncTime}` : '開啟自動同步'}</span>`;
+      const healthChip = `<button type="button" class="health-chip ${dh.status}" data-action="open-health" title="點擊檢視資料新鮮度、54C 完整度與除息日診斷"><span class="health-dot"></span><span>${dh.status === 'ok' ? '資料健康' : `資料待檢(${dh.warningCount})`}</span></button>`;
+      const syncHtml = `<div style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${healthChip}<span class="text-muted tnum">${this.state.syncConfig.lastSyncTime ? `更新：${this.state.syncConfig.lastSyncTime}` : '開啟自動同步'}</span></div>`;
       el.innerHTML = `<div class="ticker-group">${taiexHtml}${cbcHtml}${covHtml}</div>${syncHtml}`;
     },
 
-    renderSyncPill() {
+    renderSyncPill(computed) {
       const pill = document.getElementById('syncPillBtn');
       if (!pill) return;
+      const dh = computed?.dataHealth || window.Engines.computeDataHealth(this.state);
+      const hasLive = Boolean(this.state.syncConfig.lastSyncTime);
       pill.classList.toggle('syncing', this.isSyncing);
-      pill.classList.toggle('live', !this.isSyncing && Boolean(this.state.syncConfig.lastSyncTime));
+      pill.classList.toggle('live', !this.isSyncing && hasLive && dh.status === 'ok');
+      pill.classList.toggle('warn', !this.isSyncing && dh.status === 'warn');
+      pill.classList.toggle('danger', !this.isSyncing && dh.status === 'danger');
       const lbl = pill.querySelector('.sync-lbl');
       if (lbl) {
         lbl.textContent = this.isSyncing ? '更新中…' : (this.state.syncConfig.marketStatus || '即時更新');
@@ -607,6 +614,9 @@
         }
         case 'open-settings':
           window.Modals.openSettingsModal(this, 'sync');
+          break;
+        case 'open-health':
+          window.Modals.openDataHealthModal(this);
           break;
         case 'open-stock-modal':
           window.Modals.openStockModal(this, el.dataset.stockId || '');

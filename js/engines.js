@@ -1101,6 +1101,188 @@ window.Engines = (function () {
     return { o, n, oldWRate, newWRate, dMonthly, dPostGrace, dInt, dBps, paybackMonths };
   }
 
+  // =========================================================================
+  // PART C: DATA HEALTH & FRESHNESS DIAGNOSTICS ENGINE
+  // =========================================================================
+
+  function parseTaipeiTimestamp(ts) {
+    if (!ts) return null;
+    if (ts instanceof Date) return Number.isFinite(ts.getTime()) ? ts : null;
+    const raw = String(ts).trim();
+    if (!raw) return null;
+    // Handle ISO strings with timezone directly
+    if (/^\d{4}-\d{2}-\d{2}T/.test(raw)) {
+      const d = new Date(raw);
+      return Number.isFinite(d.getTime()) ? d : null;
+    }
+    // Handle display format like "2026/12/26 00:23:50" or "2026/12/26 00:23" (Taipei UTC+8)
+    const m = raw.match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[ T](\d{1,2}):(\d{1,2})(?::(\d{1,2}))?)?/);
+    if (!m) return null;
+    const iso = `${m[1]}-${String(m[2]).padStart(2, '0')}-${String(m[3]).padStart(2, '0')}T${String(m[4] || '00').padStart(2, '0')}:${String(m[5] || '00').padStart(2, '0')}:${String(m[6] || '00').padStart(2, '0')}+08:00`;
+    const d = new Date(iso);
+    return Number.isFinite(d.getTime()) ? d : null;
+  }
+
+  function toTaipeiDateParts(date) {
+    const tpe = new Date(date.getTime() + 8 * 3600 * 1000);
+    return {
+      y: tpe.getUTCFullYear(),
+      m: tpe.getUTCMonth() + 1,
+      d: tpe.getUTCDate(),
+      dow: tpe.getUTCDay(), // 0 = Sun, 6 = Sat
+      hour: tpe.getUTCHours(),
+    };
+  }
+
+  function countWeekdaysBetween(olderDate, newerDate) {
+    if (!olderDate || !newerDate || newerDate <= olderDate) return 0;
+    const a = toTaipeiDateParts(olderDate);
+    const b = toTaipeiDateParts(newerDate);
+    const cur = new Date(Date.UTC(a.y, a.m - 1, a.d));
+    const end = new Date(Date.UTC(b.y, b.m - 1, b.d));
+    let weekdays = 0;
+    while (cur < end) {
+      cur.setUTCDate(cur.getUTCDate() + 1);
+      const dow = cur.getUTCDay();
+      if (dow >= 1 && dow <= 5) weekdays++;
+    }
+    return weekdays;
+  }
+
+  function formatAgeShort(ageHours) {
+    if (ageHours === null || !Number.isFinite(ageHours)) return '尚未同步';
+    if (ageHours < 1) return `${Math.max(1, Math.round(ageHours * 60))} 分鐘前`;
+    if (ageHours < 24) return `${Math.round(ageHours)} 小時前`;
+    return `${(ageHours / 24).toFixed(1)} 天前`;
+  }
+
+  function computeDataHealth(state, nowInput) {
+    const now = parseTaipeiTimestamp(nowInput) || new Date();
+    const sc = state?.syncConfig || {};
+    const stocks = state?.stocks || [];
+    const etfs = state?.dividendConfig?.etfs || [];
+    const cbc = state?.cbcOnline || {};
+
+    const items = [];
+    const snapDate = parseTaipeiTimestamp(sc.snapshotUpdatedAt) || parseTaipeiTimestamp(sc.lastSyncTime);
+    const ageHours = snapDate ? Math.max(0, (now.getTime() - snapDate.getTime()) / 3600000) : null;
+    const weekdaysElapsed = snapDate ? countWeekdaysBetween(snapDate, now) : null;
+    const nowParts = toTaipeiDateParts(now);
+
+    // 1. Snapshot freshness (trading-day aware: Sat/Sun with Friday snapshot is NOT stale)
+    let isStale = false;
+    if (!snapDate) {
+      isStale = true;
+      items.push({
+        level: 'warn',
+        category: 'snapshot',
+        title: '尚未完成即時行情同步',
+        detail: '目前顯示的是預設或離線資料，建議點擊「立即更新」拉取最新快照。',
+        targetTab: 'settings',
+        targetSub: 'sync',
+      });
+    } else if (weekdaysElapsed > 1 || (weekdaysElapsed === 1 && nowParts.dow >= 1 && nowParts.dow <= 5 && nowParts.hour >= 15) || ageHours > 96) {
+      isStale = true;
+      items.push({
+        level: 'warn',
+        category: 'snapshot',
+        title: `行情快照已逾 ${weekdaysElapsed >= 2 ? `${weekdaysElapsed} 個交易日` : formatAgeShort(ageHours)}未更新`,
+        detail: `最後更新：${sc.lastSyncTime || sc.snapshotUpdatedAt}，建議立即同步或檢查 GitHub Actions 排程。`,
+        targetTab: 'settings',
+        targetSub: 'sync',
+      });
+    }
+
+    // 2. Holdings missing price or ex-dividend date
+    const missingPriceStocks = stocks.filter(s => !(Number(s.price) > 0)).map(s => s.code);
+    if (missingPriceStocks.length > 0) {
+      items.push({
+        level: 'danger',
+        category: 'price',
+        title: `${missingPriceStocks.length} 檔持股缺少有效股價`,
+        detail: `代號：${missingPriceStocks.join('、')}，市值與防禦線試算可能失準。`,
+        targetTab: 'stocks',
+        targetSub: 'holdings',
+      });
+    }
+
+    const missingExDateStocks = stocks
+      .filter(s => Number(s.div) > 0 && !String(s.exDate || '').trim())
+      .map(s => `${s.code}`);
+    if (missingExDateStocks.length > 0) {
+      items.push({
+        level: 'warn',
+        category: 'exDate',
+        title: `${missingExDateStocks.length} 檔配息持股尚未填入除息日`,
+        detail: `代號：${missingExDateStocks.join('、')}，補齊除息日可更準確追蹤還原高點 H'。`,
+        targetTab: 'stocks',
+        targetSub: 'holdings',
+      });
+    }
+
+    // 3. Active dividend ETFs missing real 54C composition (falling back to default estimate)
+    const activeEtfs = etfs.filter(e => Number(e.lots) > 0 || e.code === state?.dividendConfig?.postSwapTargetCode);
+    const missing54cEtfs = activeEtfs
+      .filter(e => e.c54Pct === null || e.c54Pct === undefined || !Number.isFinite(Number(e.c54Pct)))
+      .map(e => e.code);
+    if (missing54cEtfs.length > 0) {
+      items.push({
+        level: 'warn',
+        category: 'c54',
+        title: `${missing54cEtfs.length} 檔配息標的尚無實測 54C 占比`,
+        detail: `代號：${missing54cEtfs.join('、')}（目前改用預設 ${state?.dividendConfig?.c54RatioPct ?? 50}% 估算稅務與二代健保）。`,
+        targetTab: 'clash',
+        targetSub: 'tax',
+      });
+    }
+
+    const missingEtfExDate = activeEtfs
+      .filter(e => Number(e.divPerShare) > 0 && !String(e.lastExDate || '').trim())
+      .map(e => e.code);
+    if (missingEtfExDate.length > 0) {
+      items.push({
+        level: 'warn',
+        category: 'etfExDate',
+        title: `${missingEtfExDate.length} 檔配息標的缺少最近除息日`,
+        detail: `代號：${missingEtfExDate.join('、')}，建議重新同步或至配息月曆補填。`,
+        targetTab: 'clash',
+        targetSub: 'etfs',
+      });
+    }
+
+    // 4. CBC rates & news availability
+    if (!Array.isArray(cbc.history) || cbc.history.length === 0) {
+      items.push({
+        level: 'warn',
+        category: 'cbc',
+        title: '央行歷史利率資料為空',
+        detail: '請點擊「立即更新」同步中央銀行最新重貼現率。',
+        targetTab: 'loans',
+        targetSub: 'cbc',
+      });
+    }
+
+    const dangerCount = items.filter(i => i.level === 'danger').length;
+    const warningCount = items.length;
+    const status = dangerCount > 0 ? 'danger' : (warningCount > 0 ? 'warn' : 'ok');
+
+    return {
+      status,
+      warningCount,
+      dangerCount,
+      isStale,
+      ageHours: ageHours === null ? null : Number(ageHours.toFixed(1)),
+      weekdaysElapsed,
+      snapshotAgeText: formatAgeShort(ageHours),
+      lastSyncDisplay: sc.lastSyncTime || sc.snapshotUpdatedAt || '尚未同步',
+      missingPriceStocks,
+      missingExDateStocks,
+      missing54cEtfs,
+      missingEtfExDate,
+      items,
+    };
+  }
+
   return {
     // Stock
     getTwTickSize,
@@ -1131,5 +1313,7 @@ window.Engines = (function () {
     computeCashflowClash,
     buildAmortizationSchedule,
     computeRefiComparison,
+    // Data Health
+    computeDataHealth,
   };
 })();

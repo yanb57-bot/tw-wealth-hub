@@ -107,6 +107,8 @@ window.Defaults = (function () {
         customGasUrl: '',
         lastSyncTime: '',
         lastSyncSource: '',
+        snapshotUpdatedAt: '',
+        snapshotTradeDate: '',
         marketStatus: '',
         taiex: null,
       },

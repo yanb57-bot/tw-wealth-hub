@@ -1,0 +1,34 @@
+name: CI Syntax & Financial Engine Tests
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Check JS and Python syntax
+        run: |
+          for f in js/*.js sw.js; do
+            node --check "$f"
+          done
+          python3 -m py_compile scripts/fetch_live_data.py
+
+      - name: Run zero-dependency financial engine unit tests
+        run: node --test tests/engines.test.mjs

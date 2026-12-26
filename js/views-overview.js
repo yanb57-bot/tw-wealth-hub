@@ -160,7 +160,13 @@ window.ViewsOverview = (function () {
             <h2 class="card-title">🚨 即時行動訊號與風險雷達</h2>
             <div class="card-sub">整合台股防禦減碼、蛛網破框、寬限期滿與央行利率異動提醒</div>
           </div>
-          <span class="badge ${combinedAlerts.length ? 'badge-warn' : 'badge-ok'}">${combinedAlerts.length ? `${combinedAlerts.length} 項提醒` : '✅ 全數穩健'}</span>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="health-chip ${computed.dataHealth.status}" data-action="open-health" title="檢視行情快照新鮮度、54C 完整度與除息日診斷">
+              <span class="health-dot"></span>
+              <span>${computed.dataHealth.status === 'ok' ? '資料健康' : `資料待檢 (${computed.dataHealth.warningCount})`}</span>
+            </button>
+            <span class="badge ${combinedAlerts.length ? 'badge-warn' : 'badge-ok'}">${combinedAlerts.length ? `${combinedAlerts.length} 項提醒` : '✅ 全數穩健'}</span>
+          </div>
         </div>
         ${combinedAlerts.length ? `
           <div class="m-list">
@@ -178,6 +184,17 @@ window.ViewsOverview = (function () {
             `).join('')}
           </div>
         ` : `<div class="callout ok" style="margin-bottom:0;"><span>✅ 目前所有持股皆處於穩健區間，且現金流覆蓋率健康無缺口。</span></div>`}
+        ${computed.dataHealth.status !== 'ok' ? `
+          <div class="callout ${computed.dataHealth.status === 'danger' ? 'danger' : 'warn'}" style="margin-top:10px;margin-bottom:0;cursor:pointer;" data-action="open-health">
+            <div style="min-width:0;">
+              <strong>🩺 資料健康提醒（${computed.dataHealth.warningCount} 項）</strong>
+              <div style="font-size:0.78rem;color:var(--text-2);margin-top:2px;">
+                ${esc(computed.dataHealth.items.slice(0, 2).map(x => x.title).join(' · '))}${computed.dataHealth.items.length > 2 ? ' …' : ''}
+              </div>
+            </div>
+            <span style="font-weight:700;font-size:0.79rem;white-space:nowrap;">查看診斷 →</span>
+          </div>
+        ` : ''}
       </section>
 
       <!-- Visual Charts Row -->
