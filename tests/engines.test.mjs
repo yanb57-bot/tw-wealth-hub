@@ -906,6 +906,62 @@ test('computeRebalancePlan supports 5 asset buckets (leverage), manual assetBuck
   assert.equal(plan.needsRebalance, false);
 });
 
+test('buildAiPortfolioBrief outputs complete 5-bucket & holding summary while strictly omitting personal tokens', () => {
+  const state = {
+    cashReserve: 100000,
+    syncConfig: {
+      lastSyncTime: '2026/12/26 21:45:00',
+      finmindToken: 'SECRET_FINMIND_TOKEN_12345',
+      customGasUrl: 'https://script.google.com/macros/s/SECRET_GAS_ID/exec',
+      taiex: { price: 23150.5, changePct: 0.85 },
+    },
+    strategyConfig: {
+      rebalanceThresholdPct: 5,
+      maxBuyPremiumPct: 1.0,
+      rebalanceExtraCash: 250000,
+      rebalanceTargets: { market: 30, leverage: 10, dividend: 25, growth: 20, cashBond: 15 },
+    },
+    stocks: [
+      {
+        id: 's1', code: '0050', name: '元大台灣50', type: 'ETF', market: '上市', category: '大盤市值',
+        assetBucket: 'market', shares: 10000, avgCost: 80, price: 90, refHigh: 95, ma20: 88, ma60: 86, ma240: 80,
+        div: 1.0, exDate: '2026-07-21', splitRatio: 1, corePct: 50, defPct: 30, gridPct: 20,
+        grid: { upper: 96, lower: 84, count: 6, sharesPerGrid: 200, discount: 0.28, minFee: 1 },
+      },
+    ],
+    stockLedger: [],
+    dividendConfig: {
+      taxRatePct: 5,
+      c54RatioPct: 50,
+      initialPool: 50000,
+      postSwapTargetCode: '00929',
+      postSwapLots406A: 10,
+      clashYear: 2027,
+      etfs: [
+        { code: '00929', name: '復華台灣科技優息', lots: 10, divPerShare: 0.3, months: [1,2,3,4,5,6,7,8,9,10,11,12], c54Pct: 34.4, estYieldPct: 15.0 },
+      ],
+    },
+    loans: [
+      { id: 'L01', enabled: true, name: '私密銀行房貸', type: '一般房貸', rateType: '機動利率(隨央行連動)', amount: 5000000, years: 30, totalPeriods: 360, grace: 0, startDate: '2025-01-01', payDay: 15, origRate: 2.2 },
+    ],
+    loanParams: { baseDate: '2026-12-26', cbcBaseRate: 2.0, stressSteps: 0 },
+    cbcRecords: [],
+    cbcOnline: { history: [{ date: '2026/03/21', rate: 2.0 }] },
+  };
+  const brief = E.buildAiPortfolioBrief(state);
+  assert.ok(brief.includes('【台股戰情 × 貸款配息｜最新持股摘要'));
+  assert.ok(brief.includes('五大資產再平衡配置'));
+  assert.ok(brief.includes('市值槓桿'));
+  assert.ok(brief.includes('額外持有現金 NT$250,000'));
+  assert.ok(brief.includes('0050 元大台灣50'));
+  assert.ok(brief.includes('00929 復華台灣科技優息'));
+  assert.ok(brief.includes('一般房貸（1筆）'));
+  // Privacy guard: MUST NOT leak tokens, GAS URL, or bank name
+  assert.equal(brief.includes('SECRET_FINMIND_TOKEN_12345'), false);
+  assert.equal(brief.includes('SECRET_GAS_ID'), false);
+  assert.equal(brief.includes('私密銀行房貸'), false);
+});
+
 
 
 

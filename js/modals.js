@@ -1068,12 +1068,13 @@ window.Modals = (function () {
           </div>
 
           <div class="card" style="background:var(--surface-2);">
-            <strong style="display:block;margin-bottom:8px;">💾 備份、舊版相容匯入與報表匯出</strong>
+            <strong style="display:block;margin-bottom:8px;">💾 備份、舊版相容匯入、AI 診斷摘要與報表匯出</strong>
             <div style="font-size:0.78rem;color:var(--text-2);margin-bottom:10px;">
-              「匯入 JSON」支援本整合版備份，也<strong>直接相容舊版「台股戰情 v7」與「貸款×配息總控」匯出的 JSON 備份檔</strong>！
+              「匯入 JSON」支援本整合版備份，也<strong>直接相容舊版「台股戰情 v7」與「貸款×配息總控」匯出的 JSON 備份檔</strong>；「複製摘要給 AI」會自動略過個人 Token，只整理持股、五大類權重與貸款水位方便貼到對話框診斷！
             </div>
             <div class="btn-row">
               <button type="button" class="btn btn-primary" id="sExpJson">⬇️ 下載完整 JSON 備份</button>
+              <button type="button" class="btn btn-soft" id="sCopyAiBrief">🤖 複製持股摘要給 AI</button>
               <label class="btn" style="cursor:pointer;">⬆️ 匯入 JSON (相容舊版)<input type="file" id="sImpJson" accept=".json" style="display:none;" /></label>
               <button type="button" class="btn" id="sExpCsv">📊 匯出整合 CSV 報表</button>
               <button type="button" class="btn" id="sPrintBtn">🖨️ 列印 / 存成 PDF</button>
@@ -1147,6 +1148,7 @@ window.Modals = (function () {
         body.querySelector('#sForceRefreshBtn')?.addEventListener('click', () => app.forceRefreshApp());
         body.querySelector('#sExpJsonQuick')?.addEventListener('click', () => { app.exportJson(); renderSettings(body); });
         body.querySelector('#sExpJson').addEventListener('click', () => { app.exportJson(); renderSettings(body); });
+        body.querySelector('#sCopyAiBrief')?.addEventListener('click', () => app.copyAiBrief());
         body.querySelector('#sExpCsv').addEventListener('click', () => app.exportCsv());
         body.querySelector('#sPrintBtn').addEventListener('click', () => { close(); setTimeout(() => window.print(), 150); });
         body.querySelector('#sImpJson').addEventListener('change', e => {
