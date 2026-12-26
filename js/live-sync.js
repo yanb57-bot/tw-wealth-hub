@@ -134,7 +134,7 @@ window.LiveSync = (function () {
 
   async function fetchFinMindSymbol(code, token = '', includeDividends = true) {
     const c = String(code || '').trim().toUpperCase();
-    const startPrice = formatTaipeiDate(110);
+    const startPrice = formatTaipeiDate(380);
     const startDiv = formatTaipeiDate(740);
     const tasks = [fetchFinMindDataset('TaiwanStockPrice', c, startPrice, token)];
     if (includeDividends) tasks.push(fetchFinMindDataset('TaiwanStockDividend', c, startDiv, token));
@@ -153,7 +153,10 @@ window.LiveSync = (function () {
     const prev = validPrices[validPrices.length - 2];
     const last20 = validPrices.slice(-20);
     const last60 = validPrices.slice(-60);
+    const last240 = validPrices.slice(-240);
     const ma20 = last20.length ? Number((last20.reduce((a, b) => a + Number(b.close), 0) / last20.length).toFixed(4)) : null;
+    const ma60 = last60.length >= 40 ? Number((last60.reduce((a, b) => a + Number(b.close), 0) / last60.length).toFixed(4)) : null;
+    const ma240 = last240.length >= 180 ? Number((last240.reduce((a, b) => a + Number(b.close), 0) / last240.length).toFixed(4)) : null;
     const high3m = last60.length ? Math.max(...last60.map(r => Number(r.max) || Number(r.close))) : null;
 
     const divs = divRows
@@ -214,6 +217,8 @@ window.LiveSync = (function () {
       prevClose: prev ? Number(prev.close) : (latest ? Number(latest.close) : null),
       tradeDate: latest?.date || '',
       ma20,
+      ma60,
+      ma240,
       high3m,
       latestDiv,
       avgDiv,
@@ -539,6 +544,8 @@ window.LiveSync = (function () {
             price: useFmPrice ? (fm.price || prev.price) : prev.price,
             prevClose: useFmPrice ? (fm.prevClose || prev.prevClose) : prev.prevClose,
             ma20: fm.ma20 || prev.ma20,
+            ma60: fm.ma60 || prev.ma60 || null,
+            ma240: fm.ma240 || prev.ma240 || null,
             high3m: fm.high3m || prev.high3m,
             latestDiv: (fm.lastExDate && (!prev.lastExDate || fm.lastExDate >= prev.lastExDate)) ? fm.latestDiv : (prev.latestDiv ?? fm.latestDiv),
             avgDiv: fm.avgDiv || prev.avgDiv || 0,
@@ -562,6 +569,8 @@ window.LiveSync = (function () {
       if (d.name && d.name !== s.code) s.name = d.name;
       if (d.market) s.market = d.market;
       if (d.ma20 > 0) s.ma20 = Number(d.ma20.toFixed(2));
+      if (d.ma60 > 0) s.ma60 = Number(d.ma60.toFixed(2));
+      if (d.ma240 > 0) s.ma240 = Number(d.ma240.toFixed(2));
       if (d.high3m > 0) s.high3m = window.Engines.roundToTwTick(d.high3m, s.type);
       if (d.nav > 0) {
         s.nav = Number(d.nav);

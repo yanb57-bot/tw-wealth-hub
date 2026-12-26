@@ -305,6 +305,8 @@ window.Defaults = (function () {
       price: Math.max(0.01, price || 10),
       prevClose: Math.max(0, Number(s.prevClose) || price || 0),
       ma20: Math.max(0, Number(s.ma20) || price || 0),
+      ma60: s.ma60 !== null && s.ma60 !== undefined && Number.isFinite(Number(s.ma60)) && Number(s.ma60) > 0 ? Number(s.ma60) : null,
+      ma240: s.ma240 !== null && s.ma240 !== undefined && Number.isFinite(Number(s.ma240)) && Number(s.ma240) > 0 ? Number(s.ma240) : null,
       high3m: Math.max(0, Number(s.high3m) || 0),
       nav: s.nav !== null && s.nav !== undefined && Number.isFinite(Number(s.nav)) && Number(s.nav) > 0 ? Number(s.nav) : null,
       premiumDiscountPct: s.premiumDiscountPct !== null && s.premiumDiscountPct !== undefined && Number.isFinite(Number(s.premiumDiscountPct)) ? Number(s.premiumDiscountPct) : null,
