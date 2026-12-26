@@ -459,4 +459,51 @@ test('calcPremiumDiscount calculates live ETF premium/discount and warns on high
   assert.equal(E.calcPremiumDiscount({ type: 'STOCK', price: 2120, nav: 2000 }), null);
 });
 
+// =========================================================================
+// 10. Operational Stage Indicator (Grid / Defense Trim / Re-entry Paths)
+// =========================================================================
+test('getStockStage identifies grid slot, defense batches, Path A deep reentry, and Path B/C right-side reentry', () => {
+  const baseStock = {
+    code: '0050', name: '元大台灣50', type: 'ETF',
+    shares: 10000, avgCost: 85, refHigh: 100, price: 98, ma20: 96,
+    div: 0, splitRatio: 1, corePct: 50, defPct: 30, gridPct: 20,
+    defenseModel: 'standard', // defense: 96, 93, 90; pathA: 88, 84, 80; pathC: 98.5
+    grid: { upper: 102, lower: 96, count: 6, sharesPerGrid: 200, discount: 0.28, minFee: 1 },
+  };
+
+  // 1. Inside spiderweb grid (98 is between 96 and 102, above defense1=96)
+  const stGrid = E.getStockStage(baseStock, []);
+  assert.equal(stGrid.phase, 'grid');
+  assert.ok(stGrid.stageTitle.includes('蛛網套利中'));
+  assert.equal(stGrid.gridStep.total, 6);
+  assert.equal(stGrid.targetSubTab, 'spiderweb');
+
+  // 2. Defense trimming batch 2 (price 92.5 <= 93, > 90)
+  const stDef2 = E.getStockStage({ ...baseStock, price: 92.5 }, []);
+  assert.equal(stDef2.phase, 'defense');
+  assert.equal(stDef2.defenseBatch, 2);
+  assert.ok(stDef2.stageTitle.includes('第 2/3 批'));
+
+  // 3. Left-side deep pullback reentry Path A step 2 (price 83.5 <= 84, > 80)
+  const stPathA2 = E.getStockStage({ ...baseStock, price: 83.5 }, []);
+  assert.equal(stPathA2.phase, 'reentry');
+  assert.equal(stPathA2.reentryPath, 'A2');
+  assert.ok(stPathA2.stageTitle.includes('左側深跌接回'));
+
+  // 4. Right-side reentry Path C escape hatch when ledger has prior defense trim
+  const ledgerWithDefTrim = [{ code: '0050', layer: '防禦', side: '賣出', shares: 1000 }];
+  const stPathC = E.getStockStage({ ...baseStock, price: 99 }, ledgerWithDefTrim);
+  assert.equal(stPathC.phase, 'reentry');
+  assert.equal(stPathC.reentryPath, 'C');
+  assert.equal(stPathC.hasDefenseOut, true);
+  assert.ok(stPathC.stageTitle.includes('逃生門'));
+
+  // 5. Right-side reentry Path B (above 20MA+1% = 96.96, below pathC 98.5) when ledger has defense trim
+  const stPathB = E.getStockStage({ ...baseStock, price: 97.5 }, ledgerWithDefTrim);
+  assert.equal(stPathB.phase, 'reentry');
+  assert.equal(stPathB.reentryPath, 'B');
+  assert.ok(stPathB.stageTitle.includes('路徑B'));
+});
+
+
 

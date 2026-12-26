@@ -156,6 +156,181 @@ window.Engines = (function () {
     return { level: 'ok', label: '🟢 穩健續抱', badgeClass: 'badge-ok', priority: 4 };
   }
 
+  function getStockStage(stock, stockLedger) {
+    const price = Number(stock?.price) || 0;
+    const type = stock?.type || 'ETF';
+    const tranches = getDefenseTranches(stock);
+    const trigCount = tranches.filter(t => t.triggered).length;
+    const reentry = getReentryPaths(stock);
+    const m = calcSpiderwebMetrics(stock);
+
+    // Detect if user has net defense-trimmed shares out in stockLedger for this ticker
+    let netDefSoldShares = 0;
+    (stockLedger || []).forEach(tx => {
+      if (tx.code === stock.code && tx.layer === '防禦') {
+        const sh = Number(tx.shares) || 0;
+        if (tx.side === '賣出') netDefSoldShares += sh;
+        else if (tx.side === '買進') netDefSoldShares -= sh;
+      }
+    });
+    const hasDefenseOut = netDefSoldShares > 0;
+
+    // 1. Left-side deep pullback re-entry (Path A: Step 3 -> Step 2 -> Step 1)
+    let pathAStep = 0;
+    for (let i = reentry.pathA.length - 1; i >= 0; i--) {
+      if (price <= reentry.pathA[i].price) {
+        pathAStep = i + 1;
+        break;
+      }
+    }
+    if (pathAStep > 0) {
+      const curA = reentry.pathA[pathAStep - 1];
+      const nextA = reentry.pathA[pathAStep];
+      const hintParts = [];
+      if (nextA) hintParts.push(`下批接回第${nextA.step}批 ${fmtPrice(nextA.price, type)} (${nextA.dropPct}%)`);
+      else hintParts.push('已達左側最深接回區，可分批完成回補');
+      hintParts.push(`右側路徑B ${fmtPrice(reentry.pathB, type)}`);
+      return {
+        phase: 'reentry',
+        phaseLabel: '🔄 接回階段',
+        stageTitle: `🔄 左側深跌接回・第 ${pathAStep}/3 批 (${curA.dropPct}%)`,
+        stageShort: `接回 A${pathAStep}/3`,
+        actionHint: hintParts.join(' · '),
+        badgeClass: 'badge-brand',
+        targetSubTab: 'defense',
+        defenseBatch: trigCount,
+        reentryPath: `A${pathAStep}`,
+        gridStep: null,
+        hasDefenseOut,
+      };
+    }
+
+    // 2. Right-side re-entry (Path C Escape Hatch or Path B 20MA+1%) when defense shares were previously trimmed
+    if (hasDefenseOut && price >= reentry.pathC) {
+      return {
+        phase: 'reentry',
+        phaseLabel: '🔄 接回階段',
+        stageTitle: `🚪 接回・路徑C 防賣飛逃生門 (≥${fmtPrice(reentry.pathC, type)})`,
+        stageShort: '接回 逃生門',
+        actionHint: `帳本有 ${netDefSoldShares.toLocaleString()} 股防禦減碼待回補 · 逼近前高果斷接回`,
+        badgeClass: 'badge-ok',
+        targetSubTab: 'defense',
+        defenseBatch: trigCount,
+        reentryPath: 'C',
+        gridStep: null,
+        hasDefenseOut,
+      };
+    }
+
+    if (hasDefenseOut && trigCount === 0 && stock.ma20 > 0 && price >= reentry.pathB) {
+      return {
+        phase: 'reentry',
+        phaseLabel: '🔄 接回階段',
+        stageTitle: `🚪 接回・路徑B 站穩20MA+1% (≥${fmtPrice(reentry.pathB, type)})`,
+        stageShort: '接回 路徑B',
+        actionHint: `帳本有 ${netDefSoldShares.toLocaleString()} 股防禦減碼 · 確認轉強可分批接回 · 逃生門 ${fmtPrice(reentry.pathC, type)}`,
+        badgeClass: 'badge-ok',
+        targetSubTab: 'defense',
+        defenseBatch: 0,
+        reentryPath: 'B',
+        gridStep: null,
+        hasDefenseOut,
+      };
+    }
+
+    // 3. Defense trimming stage (Tranches 1..3)
+    if (trigCount > 0) {
+      const curT = tranches[trigCount - 1];
+      const nextT = tranches[trigCount];
+      const hintParts = [];
+      if (nextT) {
+        hintParts.push(`下批第${nextT.batch}批減碼 ${fmtPrice(nextT.triggerPrice, type)} (${nextT.dropPct}%)`);
+      } else {
+        hintParts.push(`左側接回第1批 ${fmtPrice(reentry.pathA[0].price, type)} (${reentry.pathA[0].dropPct}%)`);
+      }
+      if (stock.ma20 > 0 && price >= reentry.pathB) {
+        hintParts.push(`⚡ 已站上路徑B接回價 ${fmtPrice(reentry.pathB, type)}`);
+      } else {
+        hintParts.push(`路徑B接回 ${fmtPrice(reentry.pathB, type)}`);
+      }
+      return {
+        phase: 'defense',
+        phaseLabel: '🛡️ 減碼階段',
+        stageTitle: `🛡️ 防禦減碼・第 ${trigCount}/3 批 (${curT.dropPct}%)`,
+        stageShort: `減碼 ${trigCount}/3`,
+        actionHint: hintParts.join(' · '),
+        badgeClass: 'badge-danger',
+        targetSubTab: 'defense',
+        defenseBatch: trigCount,
+        reentryPath: null,
+        gridStep: null,
+        hasDefenseOut,
+      };
+    }
+
+    // 4. Spiderweb grid stage (inside range, above upper, or below lower before defense1)
+    if (price >= m.lower && price <= m.upper) {
+      // m.lines is descending: lines[0] = upper ... lines[last] = lower
+      let nextSell = m.lines[0];
+      let nextBuy = m.lines[m.lines.length - 1];
+      let slotIdx = 1;
+      for (let i = 0; i < m.lines.length - 1; i++) {
+        if (price <= m.lines[i] + 1e-9 && price >= m.lines[i + 1] - 1e-9) {
+          nextSell = m.lines[i];
+          nextBuy = m.lines[i + 1];
+          // Count from bottom (1 = lowest buy slot, effectiveGrids = highest sell slot)
+          slotIdx = m.effectiveGrids - i;
+          break;
+        }
+      }
+      const hint = `低買 ${fmtPrice(nextBuy, type)} · 高賣 ${fmtPrice(nextSell, type)} · 第1減碼 ${fmtPrice(tranches[0].triggerPrice, type)}`;
+      return {
+        phase: 'grid',
+        phaseLabel: '🕸️ 蛛網階段',
+        stageTitle: `🕸️ 蛛網套利中・第 ${slotIdx}/${m.effectiveGrids} 格`,
+        stageShort: `蛛網 ${slotIdx}/${m.effectiveGrids}格`,
+        actionHint: hint,
+        badgeClass: 'badge-ok',
+        targetSubTab: 'spiderweb',
+        defenseBatch: 0,
+        reentryPath: null,
+        gridStep: { index: slotIdx, total: m.effectiveGrids, nextBuy, nextSell },
+        hasDefenseOut,
+      };
+    }
+
+    if (price > m.upper) {
+      return {
+        phase: 'grid',
+        phaseLabel: '🕸️ 蛛網階段',
+        stageTitle: `🕸️ 突破蛛網上界 (> ${fmtPrice(m.upper, type)})`,
+        stageShort: '蛛網 破上界',
+        actionHint: `高檔順勢抱核心艙 · 可上移網格或參考逃生門 ${fmtPrice(reentry.pathC, type)}`,
+        badgeClass: 'badge-brand',
+        targetSubTab: 'spiderweb',
+        defenseBatch: 0,
+        reentryPath: null,
+        gridStep: { index: m.effectiveGrids, total: m.effectiveGrids, nextBuy: m.upper, nextSell: null },
+        hasDefenseOut,
+      };
+    }
+
+    // price < m.lower but not yet hit defense tranche 1
+    return {
+      phase: 'grid',
+      phaseLabel: '🕸️ 蛛網階段',
+      stageTitle: `🕸️ 跌破蛛網下界 (< ${fmtPrice(m.lower, type)})`,
+      stageShort: '蛛網 破下界',
+      actionHint: `逼近防禦區 · 第1批減碼線 ${fmtPrice(tranches[0].triggerPrice, type)} (${tranches[0].dropPct}%)`,
+      badgeClass: 'badge-warn',
+      targetSubTab: 'spiderweb',
+      defenseBatch: 0,
+      reentryPath: null,
+      gridStep: { index: 0, total: m.effectiveGrids, nextBuy: null, nextSell: m.lower },
+      hasDefenseOut,
+    };
+  }
+
   function calcSpiderwebMetrics(stock) {
     const g = stock.grid || {};
     const upper = Math.max(0.02, Number(g.upper) || stock.price * 1.08);
@@ -1646,6 +1821,7 @@ window.Engines = (function () {
     getDefenseTranches,
     getReentryPaths,
     getStockSignal,
+    getStockStage,
     calcSpiderwebMetrics,
     smartAllocateStock,
     buildBrokerTexts,
