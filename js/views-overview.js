@@ -122,6 +122,7 @@ window.ViewsOverview = (function () {
           </div>
           <div class="btn-row">
             <button class="btn btn-sm" style="background:rgba(255,255,255,0.16);border-color:rgba(255,255,255,0.28);color:#fff;" data-action="sync-all">🔄 立即更新行情</button>
+            <button class="btn btn-sm" style="background:rgba(255,255,255,0.16);border-color:rgba(255,255,255,0.28);color:#fff;" data-action="copy-ai-brief" title="複製最新持股與五大類配置摘要給 AI 診斷（自動略過個人 Token）">🤖 複製給 AI</button>
             <button class="btn btn-sm" style="background:rgba(255,255,255,0.16);border-color:rgba(255,255,255,0.28);color:#fff;" data-action="open-calendar-export" data-preset="all">📅 匯出日曆</button>
             <button class="btn btn-sm" style="background:rgba(255,255,255,0.16);border-color:rgba(255,255,255,0.28);color:#fff;" data-action="open-settings">⚙️ 設定與備份</button>
           </div>

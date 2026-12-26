@@ -314,6 +314,12 @@
       }
     },
 
+    copyAiBrief() {
+      const computed = this.getComputed();
+      const brief = window.Engines.buildAiPortfolioBrief(this.state, computed);
+      this.copyText(brief, '✅ 已複製最新持股摘要（已略過個人 Token），直接貼給 AI 即可診斷！');
+    },
+
     exportJson() {
       const nowIso = new Date().toISOString();
       if (this.state && this.state.syncConfig) {
@@ -882,6 +888,9 @@
           break;
         case 'quick-backup-json':
           this.exportJson();
+          break;
+        case 'copy-ai-brief':
+          this.copyAiBrief();
           break;
         case 'restore-dismissed-actions':
           this.state.ui.dismissedActions = { date: '', ids: [] };

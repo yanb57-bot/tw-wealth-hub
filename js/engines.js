@@ -2970,6 +2970,98 @@ window.Engines = (function () {
     };
   }
 
+  /**
+   * Builds a clean, privacy-safe Traditional Chinese portfolio snapshot for pasting to AI.
+   * Deliberately omits personal API tokens, GAS proxy URLs, and raw bank notes.
+   */
+  function buildAiPortfolioBrief(state, computed) {
+    const portSum = computed?.portSum || calcPortfolioSummary(state?.stocks || [], state?.stockLedger || [], state?.cashReserve || 0);
+    const divRes = computed?.divRes || computeDividendsAndTax(state?.dividendConfig || {});
+    const loanRes = computed?.loanRes || computeLoans(state || {}, divRes);
+    const clashRes = computed?.clashRes || computeCashflowClash(state || {}, divRes, loanRes);
+    const reb = computed?.rebalancePlan || computeRebalancePlan(state || {}, portSum);
+
+    const fmtNT = n => 'NT$' + Math.round(Number(n) || 0).toLocaleString();
+    const fmtWan = n => ((Number(n) || 0) / 10000).toFixed(1) + '萬';
+    const nowParts = toTaipeiDateParts(new Date());
+    const dateStr = formatYmdStr(nowParts.y, nowParts.m, nowParts.d);
+    const sc = state?.syncConfig || {};
+    const taiex = sc.marketIndices?.taiex || sc.taiex || null;
+    const totalAssets = portSum.totalEquity + (Number(state?.dividendConfig?.initialPool) || 0) + (reb.extraCash || 0);
+    const netWorth = totalAssets - (loanRes?.totals?.bal || 0);
+    const bucketLabelMap = new Map(ASSET_BUCKET_DEFS.map(d => [d.id, d.label]));
+
+    const lines = [
+      `【台股戰情 × 貸款配息｜最新持股摘要（${dateStr}）】`,
+      `同步時間：${sc.lastSyncTime || sc.snapshotUpdatedAt || '本機資料'}${taiex?.price ? `｜加權指數 ${Number(taiex.price).toLocaleString()} (${taiex.changePct >= 0 ? '+' : ''}${Number(taiex.changePct || 0).toFixed(2)}%)` : ''}`,
+      '',
+      '■ 資產與負債總覽',
+      `- 淨值：${fmtNT(netWorth)}（總資產 ${fmtNT(totalAssets)} − 負債 ${fmtNT(loanRes?.totals?.bal || 0)}）`,
+      `- 台股市值：${fmtNT(portSum.totalVal)}（未實現 ${portSum.totalPnl >= 0 ? '+' : ''}${fmtNT(portSum.totalPnl)} / ${portSum.totalRoiPct >= 0 ? '+' : ''}${portSum.totalRoiPct.toFixed(2)}%）`,
+      `- 現金部位：戰情現金池 ${fmtNT(portSum.ledger.totalCashPool)}｜額外持有現金 ${fmtNT(reb.extraCash || 0)}｜配息備援水庫 ${fmtNT(state?.dividendConfig?.initialPool || 0)}`,
+      `- 貸款結構：${loanRes?.totals?.activeCount || 0} 筆啟用｜月繳 ${fmtNT(loanRes?.totals?.monthly || 0)}（寬限後 ${fmtNT(loanRes?.totals?.postGrace || 0)}）｜加權利率 ${(loanRes?.totals?.weightedRate || 0).toFixed(2)}%｜月配息覆蓋率 ${(loanRes?.coveragePct || 0).toFixed(1)}%`,
+      `- ${clashRes?.year || 2027} 對撞預估：年淨流 ${(clashRes?.annualNetCash || 0) >= 0 ? '+' : ''}${fmtNT(clashRes?.annualNetCash || 0)}｜缺口月 ${clashRes?.deficitMonths || 0} 個｜年底水庫 ${fmtNT(clashRes?.endingPool || 0)}`,
+      '',
+      `■ 五大資產再平衡配置（門檻 ±${reb.thresholdPct}%｜溢價警戒 +${reb.maxBuyPremiumPct.toFixed(1)}%）`,
+    ];
+
+    (reb.buckets || []).forEach(b => {
+      lines.push(`- ${b.label}：目前 ${b.currentPct.toFixed(1)}% (${fmtWan(b.currentVal)}) vs 目標 ${b.targetPct.toFixed(1)}%（偏離 ${b.driftPct >= 0 ? '+' : ''}${b.driftPct.toFixed(1)}%｜${b.actionLabel}）`);
+    });
+
+    lines.push('', `■ 台股持股明細（共 ${(state?.stocks || []).length} 檔）`);
+    (state?.stocks || []).forEach(s => {
+      const u = calcUnrealized(s);
+      const bId = classifyAssetBucket(s);
+      const bLbl = bucketLabelMap.get(bId) || bId;
+      const ma = calcMaPosition(s);
+      const pd = calcPremiumDiscount(s);
+      const stg = getStockStage(s, state?.stockLedger || []);
+      const matchedEtf = (state?.dividendConfig?.etfs || []).find(e => e.code === s.code) || null;
+      const trf = calcTotalReturnAndFill(s, state?.stockLedger || [], matchedEtf);
+      const tr = trf.totalReturn;
+      const fl = trf.fill;
+      const lotsTxt = (s.shares / 1000).toFixed(s.shares % 1000 === 0 ? 0 : 2);
+      const parts = [
+        `${s.code} ${s.name}`,
+        `[${bLbl}]`,
+        `${lotsTxt}張(${s.shares.toLocaleString()}股)`,
+        `均${fmtPrice(s.avgCost, s.type)} / 現${fmtPrice(s.price, s.type)}`,
+        `市值${fmtWan(u.marketValue)}`,
+        `價差${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%`,
+      ];
+      if (tr.hasHoldingBasis && tr.totalReturnPct !== null) {
+        parts.push(`含息${tr.totalReturnPct >= 0 ? '+' : ''}${tr.totalReturnPct.toFixed(1)}%`);
+      }
+      if (fl.status !== 'none') parts.push(fl.shortLabel);
+      if (pd) parts.push(pd.label);
+      parts.push(ma.stance);
+      parts.push(stg.stageShort);
+      lines.push(`- ${parts.join('｜')}`);
+    });
+
+    const activeEtfs = (state?.dividendConfig?.etfs || []).filter(e => Number(e.lots) > 0);
+    if (activeEtfs.length > 0) {
+      lines.push('', `■ 配息月曆標的（共 ${activeEtfs.length} 檔｜稅率級距 ${state?.dividendConfig?.taxRatePct ?? 5}%）`);
+      activeEtfs.forEach(e => {
+        const freq = Array.isArray(e.months) ? (e.months.length === 12 ? '月配' : (e.months.length === 4 ? '季配' : `${e.months.length}次/年`)) : '';
+        const c54Str = e.c54Pct != null ? `${Number(e.c54Pct).toFixed(1)}%` : `${state?.dividendConfig?.c54RatioPct ?? 50}%(預設)`;
+        lines.push(`- ${e.code} ${e.name}：${e.lots}張 × $${e.divPerShare} (${freq})｜54C ${c54Str}${e.estYieldPct ? `｜殖利率 ${e.estYieldPct}%` : ''}`);
+      });
+    }
+
+    const loanTypes = (loanRes?.byType || []).filter(t => t.count > 0);
+    if (loanTypes.length > 0) {
+      lines.push('', '■ 貸款類型彙總');
+      loanTypes.forEach(t => {
+        lines.push(`- ${t.type}（${t.count}筆）：餘額 ${fmtWan(t.bal)}｜加權利率 ${t.weightedRate.toFixed(2)}%｜月繳 ${fmtNT(t.monthly)}（寬限後 ${fmtNT(t.postGrace)}）`);
+      });
+    }
+
+    lines.push('', '請依以上最新真實持股與貸款狀態，幫我檢視換股、持股內部互相置換與風險控管建議，並作為後續每日 20:30 巡檢的持股基準。');
+    return lines.join('\n');
+  }
+
   return {
     // Stock
     getTwTickSize,
@@ -3017,9 +3109,10 @@ window.Engines = (function () {
     computeCarrySpreadDecision,
     classifyAssetBucket,
     computeRebalancePlan,
-    // Total Return & Fill Progress, Backup Reminder, Daily Action Center
+    // Total Return & Fill Progress, Backup Reminder, Daily Action Center & AI Brief
     calcTotalReturnAndFill,
     computeBackupReminder,
     computeDailyActionCenter,
+    buildAiPortfolioBrief,
   };
 })();
