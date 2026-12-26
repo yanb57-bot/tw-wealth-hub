@@ -420,6 +420,32 @@ window.Engines = (function () {
     };
   }
 
+  function computeSuggestedGridShares(stock, count, minFee, discount) {
+    const tiers = getTierShares(stock);
+    const sellSlots = Math.max(1, Math.ceil((count || 8) / 2));
+    const rawPerSlot = tiers.grid > 0 ? (tiers.grid / sellSlots) : (Number(stock?.grid?.sharesPerGrid) || 100);
+    let suggested;
+    if (rawPerSlot >= 1000) {
+      suggested = Math.floor(rawPerSlot / 500) * 500;
+    } else if (rawPerSlot >= 100) {
+      suggested = Math.floor(rawPerSlot / 50) * 50;
+    } else if (rawPerSlot >= 10) {
+      suggested = Math.floor(rawPerSlot / 10) * 10;
+    } else {
+      suggested = Math.max(1, Math.floor(rawPerSlot));
+    }
+    const price = Number(stock?.price) || 0;
+    const feeRate = 0.001425 * (discount || 0.28);
+    if ((minFee || 1) >= 20 && price > 0) {
+      const minAmt = Math.ceil(minFee / feeRate);
+      if (price * suggested < minAmt) {
+        const needed = Math.ceil(minAmt / price);
+        suggested = needed >= 100 ? Math.ceil(needed / 100) * 100 : needed;
+      }
+    }
+    return Math.max(1, suggested);
+  }
+
   function calcSpiderwebMetrics(stock) {
     const g = stock.grid || {};
     const upper = Math.max(0.02, Number(g.upper) || stock.price * 1.08);
@@ -430,30 +456,53 @@ window.Engines = (function () {
     // Fixed NaN bug from stock-v7:
     const minFeeParsed = Number(g.minFee);
     const minFee = Number.isFinite(minFeeParsed) && minFeeParsed >= 0 ? minFeeParsed : 1;
+    const spacingMode = g.spacingMode === 'geometric' ? 'geometric' : 'arithmetic';
+    const profitMode = g.profitMode === 'keep_shares' ? 'keep_shares' : 'cash';
 
     const rawStep = (upper - lower) / count;
+    const geoRatio = Math.pow(upper / lower, 1 / count);
     const lineSet = new Set();
     for (let i = 0; i <= count; i++) {
-      lineSet.add(roundToTwTick(lower + rawStep * i, stock.type));
+      const rawLine = spacingMode === 'geometric'
+        ? lower * Math.pow(geoRatio, i)
+        : lower + rawStep * i;
+      lineSet.add(roundToTwTick(rawLine, stock.type));
     }
     const lines = [...lineSet].sort((a, b) => b - a); // Descending ladder
     const effectiveGrids = Math.max(1, lines.length - 1);
     const avgStep = (lines[0] - lines[lines.length - 1]) / effectiveGrids;
     const avgPrice = (upper + lower) / 2;
+    const avgStepPct = spacingMode === 'geometric' && lines[lines.length - 1] > 0
+      ? (Math.pow(lines[0] / lines[lines.length - 1], 1 / effectiveGrids) - 1) * 100
+      : (avgPrice > 0 ? (avgStep / avgPrice) * 100 : 0);
 
     const orderAmt = avgPrice * sharesPerGrid;
-    const sellAmt = (avgPrice + avgStep) * sharesPerGrid;
+    const sellPriceRef = avgPrice + avgStep;
     const feeRate = 0.001425 * discount;
     const taxRate = stock.type === 'ETF' ? 0.001 : 0.003;
 
     const buyFee = Math.max(minFee, Math.floor(orderAmt * feeRate));
-    const sellFee = Math.max(minFee, Math.floor(sellAmt * feeRate));
-    const sellTax = Math.floor(sellAmt * taxRate);
+    const fullSellAmt = sellPriceRef * sharesPerGrid;
+    const fullSellFee = Math.max(minFee, Math.floor(fullSellAmt * feeRate));
+    const fullSellTax = Math.floor(fullSellAmt * taxRate);
 
     const grossProfit = avgStep * sharesPerGrid;
-    const totalFriction = buyFee + sellFee + sellTax;
+    const totalFriction = buyFee + fullSellFee + fullSellTax;
     const netProfit = grossProfit - totalFriction;
     const netProfitPct = orderAmt > 0 ? (netProfit / orderAmt) * 100 : 0;
+
+    // Keep-shares profit retention calculation: sell only enough shares to recover buy cost + friction
+    let sellSharesPerGrid = sharesPerGrid;
+    let retainedSharesPerRound = 0;
+    let exactRetainedShares = 0;
+    let retainedShareValue = 0;
+    if (profitMode === 'keep_shares' && sellPriceRef > 0 && netProfit > 0) {
+      exactRetainedShares = Number((netProfit / sellPriceRef).toFixed(2));
+      const breakEvenShares = Math.ceil((orderAmt + totalFriction) / sellPriceRef);
+      sellSharesPerGrid = Math.max(1, Math.min(sharesPerGrid, breakEvenShares));
+      retainedSharesPerRound = Math.max(0, sharesPerGrid - sellSharesPerGrid);
+      retainedShareValue = Math.round(retainedSharesPerRound * sellPriceRef);
+    }
 
     const hitMinFee = minFee > 1 && orderAmt * feeRate < minFee;
     const suggestedMinAmt = Math.ceil(minFee / feeRate);
@@ -461,14 +510,122 @@ window.Engines = (function () {
     const rangeConflict = lower < def1Price;
     const isOddLot = sharesPerGrid % 1000 !== 0;
     const requiredBuyCash = Math.round(orderAmt * Math.ceil(effectiveGrids / 2));
+    const suggestedSharesPerGrid = computeSuggestedGridShares(stock, count, minFee, discount);
 
     return {
       upper, lower, count, sharesPerGrid, discount, minFee,
-      lines, effectiveGrids, avgStep, avgPrice,
-      orderAmt, buyFee, sellFee, sellTax,
+      spacingMode, profitMode,
+      lines, effectiveGrids, avgStep, avgStepPct, avgPrice,
+      orderAmt, buyFee, sellFee: fullSellFee, sellTax: fullSellTax,
       grossProfit, totalFriction, netProfit, netProfitPct,
+      sellSharesPerGrid, retainedSharesPerRound, exactRetainedShares, retainedShareValue,
       hitMinFee, suggestedMinAmt, def1Price, rangeConflict,
-      isOddLot, requiredBuyCash,
+      isOddLot, requiredBuyCash, suggestedSharesPerGrid,
+    };
+  }
+
+  function calcSpiderwebEntrySignal(stock, stockLedger) {
+    const price = Number(stock?.price) || 0;
+    const type = stock?.type || 'ETF';
+    const m = calcSpiderwebMetrics(stock);
+    const stg = getStockStage(stock, stockLedger);
+    const ma = calcMaPosition(stock);
+    const pd = calcPremiumDiscount(stock);
+
+    const aboveDefense = stg.phase !== 'defense' && stg.phase !== 'reentry' && price > m.def1Price;
+    const inRange = price >= m.lower && price <= m.upper;
+    const noConflict = !m.rangeConflict;
+    // Trend filter: caution if >=2 MAs are available and price is below ALL of them (full bear breakdown)
+    const maBearWarning = ma.availableCount >= 2 && ma.aboveCount === 0;
+    const maHealthy = !maBearWarning;
+    // ETF premium filter: caution if live ETF premium > +1.0%
+    const highPremiumWarning = Boolean(pd && pd.pct > 1.0);
+    const premiumOk = !highPremiumWarning;
+
+    const nextBuy = stg.gridStep ? stg.gridStep.nextBuy : null;
+    const nextSell = stg.gridStep ? stg.gridStep.nextSell : null;
+    const buyDistPct = (nextBuy && price > 0) ? Number((((price - nextBuy) / price) * 100).toFixed(2)) : null;
+    const sellDistPct = (nextSell && price > 0) ? Number((((nextSell - price) / price) * 100).toFixed(2)) : null;
+    const nearThresholdPct = 1.2;
+
+    const checks = [
+      { key: 'defense', label: '防禦線上', ok: aboveDefense && noConflict, note: noConflict ? `高於第1減碼 ${fmtPrice(m.def1Price, type)}` : `下界低於防禦線 ${fmtPrice(m.def1Price, type)}` },
+      { key: 'range', label: '箱型區間', ok: inRange, note: `${fmtPrice(m.lower, type)}～${fmtPrice(m.upper, type)}` },
+      { key: 'ma', label: '均線環境', ok: maHealthy, note: maBearWarning ? '跌破全均線(空頭警戒)' : ma.stance },
+      { key: 'premium', label: '折溢價', ok: premiumOk, note: pd ? pd.label : '正常' },
+    ];
+
+    let status = 'ready';
+    let compactLabel = `🕸️ 適合介入 ${stg.gridStep ? `${stg.gridStep.index}/${stg.gridStep.total}格` : ''}`.trim();
+    let statusTitle = '✅ 適合啟動蛛網震盪套利';
+    let badgeClass = 'badge-ok';
+    let detailHint = '';
+
+    if (stg.phase === 'defense' || stg.phase === 'reentry') {
+      status = 'pause_defense';
+      compactLabel = stg.phase === 'defense' ? '⏸ 暫停蛛網(防禦)' : '⏸ 暫停蛛網(接回)';
+      statusTitle = stg.phase === 'defense' ? '⏸ 暫停蛛網：已切入防禦減碼階段' : '⏸ 暫停蛛網：優先執行防禦艙接回';
+      badgeClass = 'badge-danger';
+      detailHint = `停止往下掛網格買單，待站回防禦線 ${fmtPrice(m.def1Price, type)} 上方再重啟。`;
+    } else if (!noConflict) {
+      status = 'pause_conflict';
+      compactLabel = '⚠️ 蛛網衝突先對齊';
+      statusTitle = '⚠️ 暫緩開網：下界低於第一防禦線';
+      badgeClass = 'badge-warn';
+      detailHint = `目前下界 ${fmtPrice(m.lower, type)} < 第1減碼 ${fmtPrice(m.def1Price, type)}，請至蛛網工作台一鍵對齊。`;
+    } else if (!inRange) {
+      status = 'pause_break';
+      compactLabel = price > m.upper ? '⏸ 破上界・暫停賣' : '⏸ 破下界・停低買';
+      statusTitle = price > m.upper ? '⏸ 突破上界：停止賣出、抱好核心艙' : '⏸ 跌破下界：逼近防禦線暫停低買';
+      badgeClass = 'badge-warn';
+      detailHint = price > m.upper
+        ? `現價高於上界 ${fmtPrice(m.upper, type)}，可上移區間或僅續抱核心艙。`
+        : `現價低於下界 ${fmtPrice(m.lower, type)}，緊盯第1防禦線 ${fmtPrice(m.def1Price, type)}。`;
+    } else if (maBearWarning || highPremiumWarning) {
+      status = 'caution_filter';
+      compactLabel = highPremiumWarning ? '⚠️ 高溢價・暫停低買' : '⚠️ 空頭均線・慎開網';
+      statusTitle = highPremiumWarning
+        ? `⚠️ 溢價過高 (${pd.label})：建議暫停掛買單、可保留高賣`
+        : '⚠️ 跌破全均線（空頭警戒）：防單邊緩跌、暫緩加碼開網';
+      badgeClass = 'badge-warn';
+      detailHint = highPremiumWarning
+        ? 'ETF 溢價超過 +1%，避免買貴；等溢價收斂再掛低買格。'
+        : '股價位於月／季／年線之下，建議等站回月線或縮小單格股數再介入。';
+    } else if (buyDistPct !== null && buyDistPct >= 0 && buyDistPct <= nearThresholdPct && (sellDistPct === null || buyDistPct <= sellDistPct)) {
+      status = 'near_buy';
+      compactLabel = `⚡ 逼近低買 ${fmtPrice(nextBuy, type)}`;
+      statusTitle = `⚡ 逼近蛛網低買格 ${fmtPrice(nextBuy, type)}（距 -${buyDistPct.toFixed(1)}%）`;
+      badgeClass = 'badge-brand';
+      detailHint = `可掛買 ${m.sharesPerGrid.toLocaleString()} 股 @ ${fmtPrice(nextBuy, type)}；反彈賣格 ${fmtPrice(nextSell, type)}（淨利約 NT$${Math.round(m.netProfit).toLocaleString()}）。`;
+    } else if (sellDistPct !== null && sellDistPct >= 0 && sellDistPct <= nearThresholdPct) {
+      status = 'near_sell';
+      compactLabel = `⚡ 逼近高賣 ${fmtPrice(nextSell, type)}`;
+      statusTitle = `⚡ 逼近蛛網高賣格 ${fmtPrice(nextSell, type)}（距 +${sellDistPct.toFixed(1)}%）`;
+      badgeClass = 'badge-up';
+      detailHint = m.profitMode === 'keep_shares'
+        ? `留股模式：掛賣 ${m.sellSharesPerGrid.toLocaleString()} 股 @ ${fmtPrice(nextSell, type)}，保留 ${m.retainedSharesPerRound > 0 ? `${m.retainedSharesPerRound} 股` : `約 ${m.exactRetainedShares} 股`} 轉核心艙。`
+        : `可掛賣 ${m.sharesPerGrid.toLocaleString()} 股 @ ${fmtPrice(nextSell, type)}（預估單格淨利 NT$${Math.round(m.netProfit).toLocaleString()}）。`;
+    } else {
+      detailHint = `下一低買 ${fmtPrice(nextBuy, type)} (-${buyDistPct ?? 0}%) · 下一高賣 ${fmtPrice(nextSell, type)} (+${sellDistPct ?? 0}%) · 單格淨利約 NT$${Math.round(m.netProfit).toLocaleString()} (${m.netProfitPct.toFixed(2)}%)。`;
+    }
+
+    return {
+      status,
+      compactLabel,
+      statusTitle,
+      badgeClass,
+      detailHint,
+      checks,
+      canOperate: status === 'ready' || status === 'near_buy' || status === 'near_sell',
+      aboveDefense,
+      inRange,
+      maHealthy,
+      premiumOk,
+      nextBuy,
+      nextSell,
+      buyDistPct,
+      sellDistPct,
+      metrics: m,
     };
   }
 
@@ -499,14 +656,8 @@ window.Engines = (function () {
     const mv = next.price * next.shares;
     next.grid.count = mv >= 300000 ? 8 : 6;
 
-    // Ensure sharesPerGrid avoids minFee friction if minFee >= 20
-    const feeRate = 0.001425 * (next.grid.discount || 0.28);
-    if ((next.grid.minFee || 1) >= 20 && next.price > 0) {
-      const minAmt = Math.ceil(next.grid.minFee / feeRate);
-      if (next.price * next.grid.sharesPerGrid < minAmt) {
-        next.grid.sharesPerGrid = Math.max(100, Math.ceil(minAmt / next.price / 100) * 100);
-      }
-    }
+    // Auto-size sharesPerGrid from 20% spiderweb tier / half-grid slots while respecting minFee guardrail
+    next.grid.sharesPerGrid = computeSuggestedGridShares(next, next.grid.count, next.grid.minFee || 1, next.grid.discount || 0.28);
     return next;
   }
 
@@ -515,21 +666,22 @@ window.Engines = (function () {
     const unit = m.isOddLot ? `盤中零股 ${m.sharesPerGrid} 股` : `整股 ${m.sharesPerGrid / 1000} 張 (${m.sharesPerGrid}股)`;
     const pUp = fmtPrice(m.upper, stock.type);
     const pLo = fmtPrice(m.lower, stock.type);
-    const stepStr = m.avgStep.toFixed(2);
-    const head = `標的：${stock.code} ${stock.name}｜區間 ${pLo}～${pUp}｜共 ${m.effectiveGrids} 格 (均距 ${stepStr})｜單格 ${unit}`;
+    const stepStr = m.spacingMode === 'geometric' ? `等比約 ${m.avgStepPct.toFixed(2)}%/格` : `等差約 ${m.avgStep.toFixed(2)} 元 (${m.avgStepPct.toFixed(2)}%)`;
+    const profitTag = m.profitMode === 'keep_shares' ? `｜留股模式(買${m.sharesPerGrid}股/賣${m.sellSharesPerGrid}股)` : '';
+    const head = `標的：${stock.code} ${stock.name}｜區間 ${pLo}～${pUp}｜共 ${m.effectiveGrids} 格 (${stepStr})｜單格 ${unit}${profitTag}`;
 
     return [
       {
         name: '元大證券', app: '投資先生 App',
         minFeeNote: '盤中零股/整股依專案低消 (常見 1 元 / 20 元)',
         pitfall: '智慧下單「網格交易」預設多為整股張數，若設零股請切至「零股條件單」或分批限價單。',
-        text: `【元大投資先生｜蛛網設定】\n${head}\n路徑：交易 → 智慧下單 → 區間網格/長效條件單\n・基準價：${fmtPrice(stock.price, stock.type)}\n・價格上下限：${pLo} ~ ${pUp}\n・每格價差：${stepStr} 元｜每筆委託：${unit}\n・預估單格淨利：NT$${Math.round(m.netProfit).toLocaleString()} (${m.netProfitPct.toFixed(2)}%)`,
+        text: `【元大投資先生｜蛛網設定】\n${head}\n路徑：交易 → 智慧下單 → 區間網格/長效條件單\n・基準價：${fmtPrice(stock.price, stock.type)}\n・價格上下限：${pLo} ~ ${pUp}\n・格距設定：${stepStr}｜每筆委託：${unit}\n・預估單格淨利：NT$${Math.round(m.netProfit).toLocaleString()} (${m.netProfitPct.toFixed(2)}%)`,
       },
       {
         name: '凱基證券', app: '隨身 e 策略',
         minFeeNote: '電子下單低消依營業員折扣 (零股常見 1 元)',
         pitfall: '「定價定額／智慧單」到期日最長 30 天，跨月記得續約重掛。',
-        text: `【凱基隨身 e 策略｜蛛網設定】\n${head}\n路徑：智慧下單 → 雙向觸價 / 區間震盪單\n・買進低吸區：${pLo} ~ ${fmtPrice(stock.price, stock.type)}\n・賣出止盈區：${fmtPrice(stock.price, stock.type)} ~ ${pUp}\n・每格間距：${stepStr} 元｜數量：${unit}\n・買方備用金估計：NT$${m.requiredBuyCash.toLocaleString()}`,
+        text: `【凱基隨身 e 策略｜蛛網設定】\n${head}\n路徑：智慧下單 → 雙向觸價 / 區間震盪單\n・買進低吸區：${pLo} ~ ${fmtPrice(stock.price, stock.type)}\n・賣出止盈區：${fmtPrice(stock.price, stock.type)} ~ ${pUp}\n・格距設定：${stepStr}｜數量：${unit}\n・買方備用金估計：NT$${m.requiredBuyCash.toLocaleString()}`,
       },
       {
         name: '富邦證券', app: '富邦 e 點通 / AI PRO',
@@ -541,7 +693,7 @@ window.Engines = (function () {
         name: '永豐金證券', app: '大戶投 App',
         minFeeNote: '盤中零股 1 元低消、電子手續費 2 折起',
         pitfall: '大戶投智慧單若同時掛多筆買單會預先圈存交割額度，請確認備用現金池充足。',
-        text: `【永豐大戶投｜蛛網設定】\n${head}\n路徑：智慧單 → 條件單 → 價格觸發買/賣\n・區間設定：${pLo} ~ ${pUp}｜格距 ${stepStr}\n・單格股數：${unit}\n・單趟摩擦成本：NT$${m.totalFriction} (買${m.buyFee}+賣${m.sellFee}+稅${m.sellTax})`,
+        text: `【永豐大戶投｜蛛網設定】\n${head}\n路徑：智慧單 → 條件單 → 價格觸發買/賣\n・區間設定：${pLo} ~ ${pUp}｜${stepStr}\n・單格股數：${unit}\n・單趟摩擦成本：NT$${m.totalFriction} (買${m.buyFee}+賣${m.sellFee}+稅${m.sellTax})`,
       },
       {
         name: '群益證券', app: '掌中財神 / 贏家 Pro',
@@ -2303,7 +2455,9 @@ window.Engines = (function () {
     getReentryPaths,
     getStockSignal,
     getStockStage,
+    computeSuggestedGridShares,
     calcSpiderwebMetrics,
+    calcSpiderwebEntrySignal,
     smartAllocateStock,
     buildBrokerTexts,
     calcStockLedgerSummary,

@@ -644,6 +644,62 @@ test('calcMaPosition classifies bull alignment, partial pullbacks, bear zone, an
   assert.ok(partial.stance.includes('站上均線'));
 });
 
+// =========================================================================
+// 13. Spiderweb Entry Timing Signals, Geometric Spacing & Keep-Shares Mode
+// =========================================================================
+test('calcSpiderwebMetrics supports geometric spacing, keep_shares profit retention, and 20% tier auto-sizing', () => {
+  const base = {
+    code: '0050', name: '元大台灣50', type: 'ETF', category: '大盤市值',
+    shares: 20000, price: 100, refHigh: 102, div: 0, splitRatio: 1,
+    corePct: 50, defPct: 30, gridPct: 20, defenseModel: 'standard',
+    grid: { upper: 120, lower: 99, count: 6, sharesPerGrid: 1000, discount: 0.28, minFee: 1, spacingMode: 'geometric', profitMode: 'keep_shares' },
+  };
+  const m = E.calcSpiderwebMetrics(base);
+  assert.equal(m.spacingMode, 'geometric');
+  assert.equal(m.profitMode, 'keep_shares');
+  assert.ok(m.avgStepPct > 3.0 && m.avgStepPct < 3.6, `expected ~3.26% geometric step, got ${m.avgStepPct}`);
+  // Keep shares: buying 1000 shares, selling fewer shares to retain net profit as free shares
+  assert.ok(m.sellSharesPerGrid < m.sharesPerGrid, 'keep_shares should sell fewer shares than bought');
+  assert.ok(m.retainedSharesPerRound > 0, 'keep_shares should retain positive free shares per round');
+  assert.equal(m.sellSharesPerGrid + m.retainedSharesPerRound, m.sharesPerGrid);
+  // Suggested shares: 20% of 20,000 = 4,000 grid shares / ceil(6/2)=3 slots = 1333 -> snapped cleanly to 1000
+  assert.equal(m.suggestedSharesPerGrid, 1000);
+});
+
+test('calcSpiderwebEntrySignal applies 4-filter guardrails (defense, range, MA bear, ETF premium) and detects near buy/sell', () => {
+  // 1. Healthy box near buy level (nextBuy = 98, price = 98.5 -> 0.51% above nextBuy)
+  const nearBuyStk = {
+    code: '0050', name: '元大台灣50', type: 'ETF',
+    shares: 10000, price: 98.5, refHigh: 101, ma20: 97, ma60: 95, ma240: 88, nav: 98.4,
+    div: 0, splitRatio: 1, corePct: 50, defPct: 30, gridPct: 20, defenseModel: 'standard',
+    grid: { upper: 106, lower: 98, count: 4, sharesPerGrid: 500, discount: 0.28, minFee: 1 },
+  };
+  const sigBuy = E.calcSpiderwebEntrySignal(nearBuyStk, []);
+  assert.equal(sigBuy.status, 'near_buy');
+  assert.equal(sigBuy.canOperate, true);
+  assert.ok(sigBuy.compactLabel.includes('逼近低買'));
+
+  // 2. High ETF premium (+2.0%) -> caution_filter even inside healthy range
+  const highPremStk = { ...nearBuyStk, price: 101, nav: 99 };
+  const sigPrem = E.calcSpiderwebEntrySignal(highPremStk, []);
+  assert.equal(sigPrem.status, 'caution_filter');
+  assert.equal(sigPrem.premiumOk, false);
+  assert.ok(sigPrem.compactLabel.includes('高溢價'));
+
+  // 3. Full bear breakdown below all 3 MAs -> caution_filter
+  const bearStk = { ...nearBuyStk, price: 99, ma20: 102, ma60: 105, ma240: 110, nav: 99 };
+  const sigBear = E.calcSpiderwebEntrySignal(bearStk, []);
+  assert.equal(sigBear.status, 'caution_filter');
+  assert.equal(sigBear.maHealthy, false);
+  assert.ok(sigBear.compactLabel.includes('空頭'));
+
+  // 4. Dropped into defense zone (-5% from refHigh=101 -> <= 96.95) -> pause_defense
+  const defStk = { ...nearBuyStk, price: 95, nav: 95 };
+  const sigDef = E.calcSpiderwebEntrySignal(defStk, []);
+  assert.equal(sigDef.status, 'pause_defense');
+  assert.equal(sigDef.canOperate, false);
+});
+
 
 
 

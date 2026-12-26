@@ -2049,6 +2049,79 @@ table.data-table tr.row-paused {
   color: #fff;
 }
 
+/* Spiderweb Entry Signal Indicators (Holding Cards & Workbench) */
+.grid-entry-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--border);
+  font-size: 0.72rem;
+}
+
+.grid-entry-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 9px 10px;
+  margin-bottom: 10px;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.grid-entry-box:hover {
+  border-color: var(--brand-accent);
+}
+
+.grid-entry-box.status-ok {
+  border-left: 3px solid var(--ok);
+}
+
+.grid-entry-box.status-near {
+  border-left: 3px solid var(--brand-accent);
+}
+
+.grid-entry-box.status-warn {
+  border-left: 3px solid var(--warn);
+}
+
+.grid-entry-box.status-pause {
+  border-left: 3px solid var(--danger);
+}
+
+.grid-check-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin: 6px 0;
+}
+
+.grid-check-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 0.67rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-2);
+}
+
+.grid-check-chip.ok {
+  border-color: rgba(16, 185, 129, 0.35);
+  color: var(--ok);
+}
+
+.grid-check-chip.warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: var(--warn);
+}
+
 /* ==========================================================================
    Mobile Bottom Fixed Navigation (5 Tabs)
    ========================================================================== */
