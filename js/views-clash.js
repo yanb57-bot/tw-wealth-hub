@@ -726,185 +726,51 @@ window.ViewsClash = (function () {
     const usePerEtf = (cfg.c54CalcMode || 'perEtf') === 'perEtf';
     const qRes = extra.c54QueryResult || null;
     const qCode = extra.c54QueryCode || '';
+    const isEtfListCollapsed = state.ui.accordions.taxEtfList !== false;
+    // Keep 54C query box automatically expanded when there is an active lookup result
+    const isQueryCollapsed = qRes ? false : (state.ui.accordions.taxQueryBox !== false);
+    const isTaxSettingsCollapsed = state.ui.accordions.taxSettings !== false;
+    const expTaxSet = extra.expandedTaxEtfCodes instanceof Set ? extra.expandedTaxEtfCodes : new Set();
+    const details = divRes.etfTaxDetails || [];
+    const allTaxEtfsExpanded = details.length > 0 && details.every(d => expTaxSet.has(d.code));
 
+    const overLimitCount = details.filter(d => d.maxFreeLots !== null && d.lots > d.maxFreeLots).length;
+    const mainRow = divRes.taxRows[2] || divRes.taxRows[0] || {
+      label: '2027 實領', totalDiv: 0, effC54Pct: 0, taxable54C: 0, credit85: 0, incomeTax: 0, nhi: 0, netRefund: 0, hitCap: false, note: '',
+    };
     const quickCodes = ['00878', '0056', '00713', '00919', '00929', '00940', '0050', '00981A', '2330'];
 
     return `
-      <!-- Live Online 54C Query Box -->
+      <!-- LAYER 1: Top 2027 Tax & 2nd-Gen NHI Conclusion + 3-Scenario Comparison -->
       <section class="card">
-        <div class="card-head">
+        <div class="card-head" style="margin-bottom:10px;">
           <div>
-            <h2 class="card-title">🔍 線上即時查詢各標的配息 54C 占比</h2>
-            <div class="card-sub">串接 TWSE e添富官方收益分配組成（113+ 檔台股 ETF）＋ FinMind 個股盈餘配息比，開啟即自動更新｜上次更新：${esc(cfg.c54LastSyncedAt || state.syncConfig.lastSyncTime || '自動同步')}</div>
+            <h2 class="card-title">🧾 2027 股利稅務與二代健保精算總覽</h2>
+            <div class="card-sub">綜所稅 ${cfg.taxRatePct}%｜${usePerEtf ? '逐檔實測 54C' : `統一 54C ${cfg.c54RatioPct}%`}｜單筆 54C+5A ≥ 2 萬扣 2.11%</div>
           </div>
-          <button class="btn btn-sm btn-primary" data-action="sync-all-54c">🔄 立即更新全部 54C 占比</button>
+          <span class="badge ${mainRow.netRefund >= 0 ? 'badge-ok' : 'badge-danger'}">${mainRow.netRefund >= 0 ? '淨退稅 ' : '淨稅負 '}${fmtNT(Math.abs(mainRow.netRefund))}</span>
         </div>
 
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
-          <input type="text" id="c54LookupInput" class="editable" style="flex:1 1 200px;" value="${esc(qCode)}" placeholder="輸入台股 / ETF 代號（如 00878、0056、00713、00940、00400A、2330）" />
-          <button class="btn btn-primary" data-action="lookup-54c">🔍 線上查詢 54C</button>
-        </div>
-        <div class="btn-row" style="margin-bottom:${qRes ? '12px' : '0'};">
-          <span class="text-muted" style="font-size:0.74rem;">快速查：</span>
-          ${quickCodes.map(c => `<button class="btn btn-sm" data-action="quick-lookup-54c" data-code="${c}">${c}</button>`).join('')}
-        </div>
-
-        ${qRes ? `
-          <div class="callout brand" style="margin-bottom:0;flex-direction:column;align-items:stretch;">
-            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
-              <div>
-                <strong style="font-size:0.96rem;">${esc(qRes.code)} ${esc(qRes.name || '')}</strong>
-                <span class="badge badge-brand">${esc(qRes.source || '線上查詢')}</span>
-                ${qRes.latestExDate ? `<span class="text-muted" style="font-size:0.74rem;margin-left:6px;">最新除息 ${esc(qRes.latestExDate)}</span>` : ''}
-              </div>
-              ${qRes.c54LatestPct !== null && qRes.c54LatestPct !== undefined ? `
-                <div class="btn-row">
-                  <button class="btn btn-sm btn-primary" data-action="apply-queried-54c" data-basis="avg">⚡ 套用年均 (${qRes.c54AvgPct}%)</button>
-                  <button class="btn btn-sm btn-soft" data-action="apply-queried-54c" data-basis="latest">套用最新 (${qRes.c54LatestPct}%)</button>
-                </div>
-              ` : ''}
-            </div>
-
-            ${qRes.c54LatestPct !== null && qRes.c54LatestPct !== undefined ? `
-              <div class="m-kv-grid cols-4" style="margin:8px 0 6px;background:var(--surface);">
-                <div><div class="m-kv-lbl">最新單期 54C</div><div class="m-kv-val text-danger">${qRes.c54LatestPct}%</div></div>
-                <div><div class="m-kv-lbl">近一年平均 54C</div><div class="m-kv-val" style="color:var(--brand-text)">${qRes.c54AvgPct}%</div></div>
-                <div><div class="m-kv-lbl">收益平準金</div><div class="m-kv-val">${qRes.eqLatestPct ?? 0}%</div></div>
-                <div><div class="m-kv-lbl">76 資本利得</div><div class="m-kv-val text-ok">${qRes.capLatestPct ?? 0}%</div></div>
-              </div>
-              ${renderCompBar(qRes.c54AvgPct, qRes.eqAvgPct ?? qRes.eqLatestPct, qRes.capAvgPct ?? qRes.capLatestPct)}
-              ${qRes.history && qRes.history.length ? `
-                <div style="margin-top:8px;font-size:0.75rem;color:var(--text-2);display:flex;flex-direction:column;gap:3px;">
-                  <strong>近期官方配息組成明細（近 ${Math.min(6, qRes.history.length)} 期）：</strong>
-                  ${qRes.history.slice(0, 6).map(h => `
-                    <div class="tnum">• ${esc(h.exDate)} ${h.amt ? `配 ${h.amt} 元` : ''} → <strong>54C ${h.c54}%</strong>｜5A ${h.c5a ?? 0}%｜平準金 ${h.eq ?? 0}%｜資本利得 ${h.cap ?? 0}%</div>
-                  `).join('')}
-                </div>
-              ` : ''}
-            ` : `
-              <div style="font-size:0.82rem;color:var(--text-2);margin-top:6px;">
-                ⚠️ 證交所目前尚未揭露 <strong>${esc(qRes.code)}</strong> 的收益分配組成占比（例如新掛牌或尚未公告之主動式 ETF），稅務頁將自動先以「未揭露預設 54C (${cfg.c54RatioPct}%)」試算，待公告後開啟 App 即會自動更新填入。
-              </div>
-            `}
+        <div class="clash-kpi-2x2">
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">2027 實領淨退稅 / 稅負</div>
+            <div class="cal-kpi-cell-val tnum ${mainRow.netRefund >= 0 ? 'text-ok' : 'text-danger'}">${mainRow.netRefund >= 0 ? '+' : '-'}${fmtNT(Math.abs(mainRow.netRefund))}</div>
+            <div class="cal-kpi-cell-sub tnum">應納綜所稅 ${fmtNT(mainRow.incomeTax)}</div>
           </div>
-        ` : ''}
-      </section>
-
-      <!-- Per-ETF 54C Composition & 2nd-Gen NHI Free-Lot Threshold Table -->
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">📊 各持股標的 54C 占比與二代健保免扣門檻</h2>
-            <div class="card-sub">開啟 App 自動填入最新官方 54C，也可直接修改單檔占比；紅色=54C應稅、藍色=平準金、綠色=資本利得免稅</div>
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">全年預估二代健保</div>
+            <div class="cal-kpi-cell-val tnum ${mainRow.nhi > 0 ? 'text-warn' : 'text-ok'}">${fmtNT(mainRow.nhi)}</div>
+            <div class="cal-kpi-cell-sub">${overLimitCount > 0 ? `⚠️ ${overLimitCount} 檔超過免扣張數` : '✅ 全數在免扣安全線內'}</div>
           </div>
-          <div class="btn-row">
-            <select class="editable" style="width:auto;min-height:34px;font-size:0.8rem;" data-divcfg="c54SyncBasis" title="自動套用基準">
-              <option value="avg" ${(cfg.c54SyncBasis || 'avg') === 'avg' ? 'selected' : ''}>自動帶入：近一年平均 54C（推薦）</option>
-              <option value="latest" ${cfg.c54SyncBasis === 'latest' ? 'selected' : ''}>自動帶入：最新單期 54C</option>
-            </select>
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">8.5% 股利抵減額</div>
+            <div class="cal-kpi-cell-val tnum text-ok">${fmtNT(mainRow.credit85)}</div>
+            <div class="cal-kpi-cell-sub">${mainRow.hitCap ? '已達每戶 8 萬頂標' : '每戶上限 80,000'}</div>
           </div>
-        </div>
-
-        <div class="desktop-only table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>標的</th>
-                <th>來源 / 組成圖</th>
-                <th class="r">最新 / 年均 54C</th>
-                <th class="r">套用 54C (%)</th>
-                <th class="r">單次配息 / 54C</th>
-                <th class="r">免二代健保上限</th>
-                <th class="r">全年預估 54C</th>
-                <th class="r">全年二代健保</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${divRes.etfTaxDetails.map((d, idx) => {
-                const overLimit = d.maxFreeLots !== null && d.lots > d.maxFreeLots;
-                return `<tr>
-                  <td>
-                    <strong>${esc(d.code)}</strong> ${esc(d.name)}
-                    ${d.isJanOldBonus ? '<span class="badge badge-warn">1月雙領</span>' : ''}
-                    <div class="text-muted tnum" style="font-size:0.72rem;">${d.lots}張 × ${d.divPerShare}元 (${d.freqCount}次/年)</div>
-                  </td>
-                  <td style="min-width:130px;">
-                    <span class="badge ${d.usingFallback ? 'badge-warn' : 'badge-ok'}">${esc(d.c54Source)}</span>
-                    <div style="margin-top:4px;">${renderCompBar(d.effC54Pct, d.eqPct, d.capPct)}</div>
-                  </td>
-                  <td class="r tnum" style="font-size:0.76rem;">
-                    ${d.c54LatestPct !== null ? `最新 ${d.c54LatestPct}%<div class="text-muted">年均 ${d.c54AvgPct}%</div>` : '<span class="text-muted">尚未揭露</span>'}
-                  </td>
-                  <td class="r" style="width:94px;">
-                    <input type="number" min="0" max="100" step="0.5" class="editable cell-input" value="${d.effC54Pct}" data-etf-c54="${idx}" />
-                  </td>
-                  <td class="r tnum">
-                    <div>${d.singlePayout.toLocaleString()}</div>
-                    <div class="text-muted" style="font-size:0.72rem;">54C ${d.single54C.toLocaleString()}</div>
-                  </td>
-                  <td class="r tnum">
-                    ${d.maxFreeLots === null
-                      ? '<span class="badge badge-ok">無上限 (免扣)</span>'
-                      : `<span class="badge ${overLimit ? 'badge-danger' : 'badge-ok'}">≤ ${d.maxFreeLots.toLocaleString()} 張</span>`}
-                  </td>
-                  <td class="r tnum" style="font-weight:700;">${d.annual54C.toLocaleString()}</td>
-                  <td class="r tnum ${d.annualNhi > 0 ? 'text-warn' : 'text-ok'}" style="font-weight:700;">${d.annualNhi.toLocaleString()}</td>
-                </tr>`;
-              }).join('')}
-            </tbody>
-          </table>
-        </div>
-
-        <div class="mobile-only m-list">
-          ${divRes.etfTaxDetails.map((d, idx) => {
-            const overLimit = d.maxFreeLots !== null && d.lots > d.maxFreeLots;
-            return `<div class="m-card" style="box-shadow:none;background:var(--surface-2);">
-              <div class="m-card-head" style="margin-bottom:6px;">
-                <div>
-                  <div class="m-card-title">${esc(d.code)} ${esc(d.name)}</div>
-                  <div class="m-card-sub">${esc(d.c54Source)} ${d.c54LatestPct !== null ? `· 最新 ${d.c54LatestPct}% / 年均 ${d.c54AvgPct}%` : ''}</div>
-                </div>
-                <span class="badge ${overLimit ? 'badge-danger' : 'badge-ok'}">${d.maxFreeLots === null ? '免健保' : `免扣≤${d.maxFreeLots}張`}</span>
-              </div>
-              <div style="margin-bottom:8px;">${renderCompBar(d.effC54Pct, d.eqPct, d.capPct)}</div>
-              <div class="m-kv-grid cols-4" style="margin-bottom:0;background:var(--surface);">
-                <div>
-                  <div class="m-kv-lbl">套用 54C%</div>
-                  <input type="number" min="0" max="100" step="0.5" class="editable cell-input" style="margin-top:2px;" value="${d.effC54Pct}" data-etf-c54="${idx}" />
-                </div>
-                <div><div class="m-kv-lbl">單次 54C</div><div class="m-kv-val">${d.single54C.toLocaleString()}</div></div>
-                <div><div class="m-kv-lbl">全年 54C</div><div class="m-kv-val">${d.annual54C.toLocaleString()}</div></div>
-                <div><div class="m-kv-lbl">年二代健保</div><div class="m-kv-val ${d.annualNhi > 0 ? 'text-warn' : 'text-ok'}">${d.annualNhi.toLocaleString()}</div></div>
-              </div>
-            </div>`;
-          }).join('')}
-        </div>
-      </section>
-
-      <!-- Tax & 2nd-Gen NHI Summary Table -->
-      <section class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">🧾 2027 股利稅務與二代健保精算表</h2>
-            <div class="card-sub">自動套用各標的線上 54C 占比精算 8.5% 抵減（每戶上限 8 萬）與單筆 54C+5A ≥ 2 萬元之 2.11% 二代健保</div>
-          </div>
-        </div>
-
-        <div class="field-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:14px;">
-          <div class="field">
-            <label>預估綜所稅邊際稅率 (%)</label>
-            <input type="number" min="0" max="40" step="1" class="editable" value="${cfg.taxRatePct}" data-divcfg="taxRatePct" />
-          </div>
-          <div class="field">
-            <label>54C 計算模式</label>
-            <select class="editable" data-divcfg="c54CalcMode">
-              <option value="perEtf" ${usePerEtf ? 'selected' : ''}>逐檔依線上實測 54C 精算（推薦）</option>
-              <option value="uniform" ${!usePerEtf ? 'selected' : ''}>全部標的統一套用下方預設值</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>${usePerEtf ? '尚未揭露標的之預設 54C (%)' : '全投組統一 54C 占比 (%)'}</label>
-            <input type="number" min="0" max="100" step="5" class="editable" value="${cfg.c54RatioPct}" data-divcfg="c54RatioPct" />
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">應稅 54C 總額</div>
+            <div class="cal-kpi-cell-val tnum">${fmtNT(mainRow.taxable54C)}</div>
+            <div class="cal-kpi-cell-sub tnum">加權 54C ${mainRow.effC54Pct.toFixed(1)}% · 總息 ${fmtWan(mainRow.totalDiv)}</div>
           </div>
         </div>
 
@@ -941,26 +807,234 @@ window.ViewsClash = (function () {
 
         <div class="mobile-only m-list">
           ${divRes.taxRows.map((r, idx) => `
-            <div class="m-card" style="${idx === 2 ? 'border-color:var(--brand-accent);background:var(--brand-soft);' : ''}">
+            <div class="m-card" style="padding:10px 11px;box-shadow:none;${idx === 2 ? 'border-color:var(--brand-accent);background:var(--brand-soft);' : 'background:var(--surface-2);'}">
               <div class="m-card-head" style="margin-bottom:6px;">
-                <strong>${esc(r.label)}</strong>
+                <strong style="font-size:0.84rem;">${esc(r.label)}</strong>
                 <span class="badge ${r.netRefund >= 0 ? 'badge-ok' : 'badge-danger'}">${r.netRefund >= 0 ? '淨退稅 ' : '淨稅負 '}${fmtNT(Math.abs(r.netRefund))}</span>
               </div>
-              <div class="m-kv-grid cols-4" style="margin-bottom:6px;">
+              <div class="m-kv-grid cols-4" style="margin-bottom:5px;background:var(--surface);">
                 <div><div class="m-kv-lbl">總配息</div><div class="m-kv-val">${Math.round(r.totalDiv / 1000)}k</div></div>
-                <div><div class="m-kv-lbl">54C (${r.effC54Pct.toFixed(0)}%)</div><div class="m-kv-val">${Math.round(r.taxable54C / 1000)}k</div></div>
+                <div><div class="m-kv-lbl">54C(${r.effC54Pct.toFixed(0)}%)</div><div class="m-kv-val">${Math.round(r.taxable54C / 1000)}k</div></div>
                 <div><div class="m-kv-lbl">8.5%抵減</div><div class="m-kv-val text-ok">${r.credit85.toLocaleString()}</div></div>
                 <div><div class="m-kv-lbl">二代健保</div><div class="m-kv-val text-warn">${r.nhi.toLocaleString()}</div></div>
               </div>
-              <div style="font-size:0.75rem;color:var(--text-2);">${esc(r.note)}</div>
+              <div style="font-size:0.73rem;color:var(--text-2);">${esc(r.note)}</div>
             </div>
           `).join('')}
         </div>
 
-        <div class="callout brand" style="margin-top:14px;margin-bottom:0;">
-          <div>
-            <strong>📌 實測 54C 節稅判讀：</strong>
-            本表已直接讀取證交所官方收益分配組成；凡當期以「76 資本利得」或「收益平準金」配息為主的標的（54C 為 0%），不計入股利所得稅亦免扣 2.11% 二代健保。市值型標的若欲保留 8.5% 退稅額度給高息主力 ${esc(divRes.postTarget.code)}，可優先評估不配息型（如 009816）；1 月雙領舊息（${fmtNT(divRes.janOldBonus)}）則可優先注入現金水庫跨過 Lv.2 深熊防線（${fmtNT(cfg.lv2Threshold)}）。
+        <div class="callout brand" style="margin-top:12px;margin-bottom:0;">
+          <div style="font-size:0.78rem;">
+            <strong>📌 節稅判讀：</strong>凡以「76 資本利得／平準金」配息為主的標的（54C=0%），不計入股利所得亦免扣 2.11% 二代健保；主力 ${esc(divRes.postTarget.code)} 搭配低 54C 標的能最大化 8.5% 退稅額度。
+          </div>
+        </div>
+      </section>
+
+      <!-- LAYER 2: Collapsible Per-ETF 54C & 2nd-Gen NHI Free-Lot List (Default Collapsed; Compact Single Rows Expand on Tap) -->
+      <section class="card">
+        <button class="accordion-btn" data-toggle-acc="taxEtfList" type="button" aria-expanded="${isEtfListCollapsed ? 'false' : 'true'}">
+          <div class="accordion-head-main">
+            <div class="accordion-head-title">
+              <span>📊 各標的 54C 占比與二代健保免扣門檻（${details.length} 檔）</span>
+              <span class="badge ${overLimitCount > 0 ? 'badge-danger' : 'badge-ok'}">${overLimitCount > 0 ? `${overLimitCount} 檔超標` : '全數安全'}</span>
+            </div>
+            <div class="accordion-head-sub">自動帶入：${(cfg.c54SyncBasis || 'avg') === 'avg' ? '近一年平均 54C' : '最新單期 54C'}｜點擊展開檢視組成圖與微調單檔 54C%</div>
+          </div>
+          <span class="accordion-toggle-pill">${isEtfListCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+        </button>
+
+        <div class="accordion-body ${isEtfListCollapsed ? 'collapsed' : ''}">
+          <div class="m-cards-toolbar" style="margin-bottom:10px;flex-wrap:wrap;">
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-primary" data-action="sync-all-54c">🔄 更新全部 54C</button>
+              <select class="editable" style="width:auto;min-height:30px;font-size:0.76rem;padding:2px 8px;" data-divcfg="c54SyncBasis" title="自動套用基準">
+                <option value="avg" ${(cfg.c54SyncBasis || 'avg') === 'avg' ? 'selected' : ''}>自動帶入：年均 54C</option>
+                <option value="latest" ${cfg.c54SyncBasis === 'latest' ? 'selected' : ''}>自動帶入：最新 54C</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-sm mobile-only" data-toggle-all-tax-etfs="${allTaxEtfsExpanded ? 'collapse' : 'expand'}">${allTaxEtfsExpanded ? '▴ 全部收合' : '▾ 展開全部'}</button>
+          </div>
+
+          <div class="desktop-only table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>標的</th>
+                  <th>來源 / 組成圖</th>
+                  <th class="r">最新 / 年均 54C</th>
+                  <th class="r">套用 54C (%)</th>
+                  <th class="r">單次配息 / 54C</th>
+                  <th class="r">免二代健保上限</th>
+                  <th class="r">全年預估 54C</th>
+                  <th class="r">全年二代健保</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${details.map((d, idx) => {
+                  const overLimit = d.maxFreeLots !== null && d.lots > d.maxFreeLots;
+                  return `<tr>
+                    <td>
+                      <strong>${esc(d.code)}</strong> ${esc(d.name)}
+                      ${d.isJanOldBonus ? '<span class="badge badge-warn">1月雙領</span>' : ''}
+                      <div class="text-muted tnum" style="font-size:0.72rem;">${d.lots}張 × ${d.divPerShare}元 (${d.freqCount}次/年)</div>
+                    </td>
+                    <td style="min-width:130px;">
+                      <span class="badge ${d.usingFallback ? 'badge-warn' : 'badge-ok'}">${esc(d.c54Source)}</span>
+                      <div style="margin-top:4px;">${renderCompBar(d.effC54Pct, d.eqPct, d.capPct)}</div>
+                    </td>
+                    <td class="r tnum" style="font-size:0.76rem;">
+                      ${d.c54LatestPct !== null ? `最新 ${d.c54LatestPct}%<div class="text-muted">年均 ${d.c54AvgPct}%</div>` : '<span class="text-muted">尚未揭露</span>'}
+                    </td>
+                    <td class="r" style="width:94px;">
+                      <input type="number" min="0" max="100" step="0.5" class="editable cell-input" value="${d.effC54Pct}" data-etf-c54="${idx}" />
+                    </td>
+                    <td class="r tnum">
+                      <div>${d.singlePayout.toLocaleString()}</div>
+                      <div class="text-muted" style="font-size:0.72rem;">54C ${d.single54C.toLocaleString()}</div>
+                    </td>
+                    <td class="r tnum">
+                      ${d.maxFreeLots === null
+                        ? '<span class="badge badge-ok">無上限 (免扣)</span>'
+                        : `<span class="badge ${overLimit ? 'badge-danger' : 'badge-ok'}">≤ ${d.maxFreeLots.toLocaleString()} 張</span>`}
+                    </td>
+                    <td class="r tnum" style="font-weight:700;">${d.annual54C.toLocaleString()}</td>
+                    <td class="r tnum ${d.annualNhi > 0 ? 'text-warn' : 'text-ok'}" style="font-weight:700;">${d.annualNhi.toLocaleString()}</td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <div class="mobile-only m-list">
+            ${details.map((d, idx) => {
+              const overLimit = d.maxFreeLots !== null && d.lots > d.maxFreeLots;
+              const isExp = expTaxSet.has(d.code);
+              return `<div class="m-card collapsible ${isExp ? 'expanded' : ''}" style="box-shadow:none;background:var(--surface-2);">
+                <button type="button" class="m-card-toggle" data-toggle-tax-etf="${esc(d.code)}" aria-expanded="${isExp ? 'true' : 'false'}">
+                  <div class="m-card-head" style="margin-bottom:5px;align-items:center;">
+                    <div style="min-width:0;">
+                      <div class="m-card-title">
+                        <span>${esc(d.code)} ${esc(d.name)}</span>
+                        <span class="badge ${overLimit ? 'badge-danger' : 'badge-ok'}">${d.maxFreeLots === null ? '免健保' : `免扣≤${d.maxFreeLots}張`}</span>
+                      </div>
+                      <div class="m-card-sub tnum">54C <strong>${d.effC54Pct}%</strong> · 年健保 <strong class="${d.annualNhi > 0 ? 'text-warn' : 'text-ok'}">${fmtNT(d.annualNhi)}</strong></div>
+                    </div>
+                    <span class="m-card-chevron" aria-hidden="true">▾</span>
+                  </div>
+                  ${renderCompBar(d.effC54Pct, d.eqPct, d.capPct)}
+                </button>
+
+                ${isExp ? `
+                  <div class="m-card-detail" style="padding-top:10px;border-top:1px dashed var(--border);">
+                    <div class="text-muted tnum" style="font-size:0.73rem;margin-bottom:8px;">
+                      來源：${esc(d.c54Source)} ${d.c54LatestPct !== null ? `· 最新 ${d.c54LatestPct}% / 年均 ${d.c54AvgPct}%` : '· 尚未揭露（採預設）'} · ${d.lots}張 × ${d.divPerShare}元
+                    </div>
+                    <div class="m-kv-grid cols-4" style="margin-bottom:0;background:var(--surface);">
+                      <div>
+                        <div class="m-kv-lbl">套用 54C%</div>
+                        <input type="number" min="0" max="100" step="0.5" class="editable cell-input" style="margin-top:2px;" value="${d.effC54Pct}" data-etf-c54="${idx}" />
+                      </div>
+                      <div><div class="m-kv-lbl">單次 54C</div><div class="m-kv-val">${d.single54C.toLocaleString()}</div></div>
+                      <div><div class="m-kv-lbl">全年 54C</div><div class="m-kv-val">${d.annual54C.toLocaleString()}</div></div>
+                      <div><div class="m-kv-lbl">年二代健保</div><div class="m-kv-val ${d.annualNhi > 0 ? 'text-warn' : 'text-ok'}">${d.annualNhi.toLocaleString()}</div></div>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>`;
+            }).join('')}
+          </div>
+        </div>
+      </section>
+
+      <!-- LAYER 3A: Collapsible Online 54C Lookup Tool (Default Collapsed unless Query Result Present) -->
+      <section class="card">
+        <button class="accordion-btn" data-toggle-acc="taxQueryBox" type="button" aria-expanded="${isQueryCollapsed ? 'false' : 'true'}">
+          <div class="accordion-head-main">
+            <div class="accordion-head-title">🔍 線上即時查詢任意標的 54C 占比</div>
+            <div class="accordion-head-sub">TWSE e添富 113+ 檔 ETF ＋ FinMind 個股｜上次同步 ${esc(cfg.c54LastSyncedAt || state.syncConfig.lastSyncTime || '自動同步')}</div>
+          </div>
+          <span class="accordion-toggle-pill">${isQueryCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+        </button>
+
+        <div class="accordion-body ${isQueryCollapsed ? 'collapsed' : ''}">
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px;">
+            <input type="text" id="c54LookupInput" class="editable" style="flex:1 1 200px;" value="${esc(qCode)}" placeholder="輸入台股 / ETF 代號（如 00878、0056、00713、00940、2330）" />
+            <button type="button" class="btn btn-primary" data-action="lookup-54c">🔍 查詢 54C</button>
+          </div>
+          <div class="btn-row" style="margin-bottom:${qRes ? '12px' : '0'};">
+            <span class="text-muted" style="font-size:0.74rem;">快速查：</span>
+            ${quickCodes.map(c => `<button type="button" class="btn btn-sm" data-action="quick-lookup-54c" data-code="${c}">${c}</button>`).join('')}
+          </div>
+
+          ${qRes ? `
+            <div class="callout brand" style="margin-bottom:0;flex-direction:column;align-items:stretch;">
+              <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;flex-wrap:wrap;">
+                <div>
+                  <strong style="font-size:0.96rem;">${esc(qRes.code)} ${esc(qRes.name || '')}</strong>
+                  <span class="badge badge-brand">${esc(qRes.source || '線上查詢')}</span>
+                  ${qRes.latestExDate ? `<span class="text-muted" style="font-size:0.74rem;margin-left:6px;">最新除息 ${esc(qRes.latestExDate)}</span>` : ''}
+                </div>
+                ${qRes.c54LatestPct !== null && qRes.c54LatestPct !== undefined ? `
+                  <div class="btn-row">
+                    <button type="button" class="btn btn-sm btn-primary" data-action="apply-queried-54c" data-basis="avg">⚡ 套用年均 (${qRes.c54AvgPct}%)</button>
+                    <button type="button" class="btn btn-sm btn-soft" data-action="apply-queried-54c" data-basis="latest">套用最新 (${qRes.c54LatestPct}%)</button>
+                  </div>
+                ` : ''}
+              </div>
+
+              ${qRes.c54LatestPct !== null && qRes.c54LatestPct !== undefined ? `
+                <div class="m-kv-grid cols-4" style="margin:8px 0 6px;background:var(--surface);">
+                  <div><div class="m-kv-lbl">最新單期 54C</div><div class="m-kv-val text-danger">${qRes.c54LatestPct}%</div></div>
+                  <div><div class="m-kv-lbl">近一年平均 54C</div><div class="m-kv-val" style="color:var(--brand-text)">${qRes.c54AvgPct}%</div></div>
+                  <div><div class="m-kv-lbl">收益平準金</div><div class="m-kv-val">${qRes.eqLatestPct ?? 0}%</div></div>
+                  <div><div class="m-kv-lbl">76 資本利得</div><div class="m-kv-val text-ok">${qRes.capLatestPct ?? 0}%</div></div>
+                </div>
+                ${renderCompBar(qRes.c54AvgPct, qRes.eqAvgPct ?? qRes.eqLatestPct, qRes.capAvgPct ?? qRes.capLatestPct)}
+                ${qRes.history && qRes.history.length ? `
+                  <div style="margin-top:8px;font-size:0.75rem;color:var(--text-2);display:flex;flex-direction:column;gap:3px;">
+                    <strong>近期官方配息組成明細（近 ${Math.min(6, qRes.history.length)} 期）：</strong>
+                    ${qRes.history.slice(0, 6).map(h => `
+                      <div class="tnum">• ${esc(h.exDate)} ${h.amt ? `配 ${h.amt} 元` : ''} → <strong>54C ${h.c54}%</strong>｜5A ${h.c5a ?? 0}%｜平準金 ${h.eq ?? 0}%｜資本利得 ${h.cap ?? 0}%</div>
+                    `).join('')}
+                  </div>
+                ` : ''}
+              ` : `
+                <div style="font-size:0.82rem;color:var(--text-2);margin-top:6px;">
+                  ⚠️ 證交所目前尚未揭露 <strong>${esc(qRes.code)}</strong> 的收益分配組成占比，將先以預設 54C (${cfg.c54RatioPct}%) 試算。
+                </div>
+              `}
+            </div>
+          ` : ''}
+        </div>
+      </section>
+
+      <!-- LAYER 3B: Collapsible Tax Rate & 54C Parameters (Positioned at Bottom, Default Collapsed) -->
+      <section class="card">
+        <button class="accordion-btn" data-toggle-acc="taxSettings" type="button" aria-expanded="${isTaxSettingsCollapsed ? 'false' : 'true'}">
+          <div class="accordion-head-main">
+            <div class="accordion-head-title">⚙️ 綜所稅率與 54C 試算參數設定</div>
+            <div class="accordion-head-sub tnum">綜所稅 ${cfg.taxRatePct}%｜${usePerEtf ? '逐檔實測 54C' : '全投組統一 54C'}｜未揭露預設 ${cfg.c54RatioPct}%</div>
+          </div>
+          <span class="accordion-toggle-pill">${isTaxSettingsCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+        </button>
+
+        <div class="accordion-body ${isTaxSettingsCollapsed ? 'collapsed' : ''}">
+          <div class="field-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));">
+            <div class="field">
+              <label>預估綜所稅邊際稅率 (%)</label>
+              <input type="number" min="0" max="40" step="1" class="editable" value="${cfg.taxRatePct}" data-divcfg="taxRatePct" />
+            </div>
+            <div class="field">
+              <label>54C 計算模式</label>
+              <select class="editable" data-divcfg="c54CalcMode">
+                <option value="perEtf" ${usePerEtf ? 'selected' : ''}>逐檔依線上實測 54C 精算（推薦）</option>
+                <option value="uniform" ${!usePerEtf ? 'selected' : ''}>全部標的統一套用下方預設值</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>${usePerEtf ? '尚未揭露標的之預設 54C (%)' : '全投組統一 54C 占比 (%)'}</label>
+              <input type="number" min="0" max="100" step="5" class="editable" value="${cfg.c54RatioPct}" data-divcfg="c54RatioPct" />
+            </div>
           </div>
         </div>
       </section>

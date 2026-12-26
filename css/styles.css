@@ -2018,6 +2018,37 @@ table.data-table tr.row-paused {
   margin: 8px 0 10px;
 }
 
+/* Compact Horizontal Filter Pills (Ledgers) */
+.filter-pill-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  margin-bottom: 10px;
+  -webkit-overflow-scrolling: touch;
+}
+
+.filter-pill-btn {
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
+}
+
+.filter-pill-btn.active {
+  background: var(--brand-accent);
+  border-color: var(--brand-accent);
+  color: #fff;
+}
+
 /* ==========================================================================
    Mobile Bottom Fixed Navigation (5 Tabs)
    ========================================================================== */

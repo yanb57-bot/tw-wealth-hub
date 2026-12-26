@@ -16,6 +16,9 @@
     c54QueryResult: null,
     expandedStockIds: new Set(),
     expandedEtfCodes: new Set(),
+    expandedTaxEtfCodes: new Set(),
+    expandedStockTxIds: new Set(),
+    expandedLoanLedgerYms: new Set(),
 
     init() {
       this.state = this.loadState();
@@ -112,9 +115,9 @@
       const mainEl = document.getElementById('appMain');
       if (tab === 'overview') mainEl.innerHTML = window.ViewsOverview.render(this.state, computed);
       else if (tab === 'stocks') mainEl.innerHTML = window.ViewsStocks.render(this.state, computed, this.expandedStockIds);
-      else if (tab === 'clash') mainEl.innerHTML = window.ViewsClash.render(this.state, computed, { c54QueryCode: this.c54QueryCode, c54QueryResult: this.c54QueryResult, expandedEtfCodes: this.expandedEtfCodes });
+      else if (tab === 'clash') mainEl.innerHTML = window.ViewsClash.render(this.state, computed, { c54QueryCode: this.c54QueryCode, c54QueryResult: this.c54QueryResult, expandedEtfCodes: this.expandedEtfCodes, expandedTaxEtfCodes: this.expandedTaxEtfCodes });
       else if (tab === 'loans') mainEl.innerHTML = window.ViewsLoans.render(this.state, computed, this.loanUndoStack.length);
-      else if (tab === 'ledger') mainEl.innerHTML = window.ViewsLedger.render(this.state, computed);
+      else if (tab === 'ledger') mainEl.innerHTML = window.ViewsLedger.render(this.state, computed, { expandedStockTxIds: this.expandedStockTxIds, expandedLoanLedgerYms: this.expandedLoanLedgerYms });
     },
 
     renderMarketIndices() {
@@ -590,6 +593,80 @@
             (this.state.dividendConfig.etfs || []).forEach(etf => this.expandedEtfCodes.add(etf.code));
           } else {
             this.expandedEtfCodes.clear();
+          }
+          this.render();
+          return;
+        }
+
+        const toggleTaxEtfBtn = e.target.closest('[data-toggle-tax-etf]');
+        if (toggleTaxEtfBtn) {
+          const code = toggleTaxEtfBtn.dataset.toggleTaxEtf;
+          if (this.expandedTaxEtfCodes.has(code)) this.expandedTaxEtfCodes.delete(code);
+          else this.expandedTaxEtfCodes.add(code);
+          this.render();
+          return;
+        }
+
+        const toggleAllTaxBtn = e.target.closest('[data-toggle-all-tax-etfs]');
+        if (toggleAllTaxBtn) {
+          if (toggleAllTaxBtn.dataset.toggleAllTaxEtfs === 'expand') {
+            (this.state.dividendConfig.etfs || []).forEach(etf => this.expandedTaxEtfCodes.add(etf.code));
+          } else {
+            this.expandedTaxEtfCodes.clear();
+          }
+          this.render();
+          return;
+        }
+
+        const stockLedFilterBtn = e.target.closest('[data-stock-ledger-filter]');
+        if (stockLedFilterBtn) {
+          this.state.ui.stockLedgerFilter = stockLedFilterBtn.dataset.stockLedgerFilter || 'all';
+          this.saveAndRender();
+          return;
+        }
+
+        const toggleStockTxBtn = e.target.closest('[data-toggle-stock-tx]');
+        if (toggleStockTxBtn) {
+          const id = toggleStockTxBtn.dataset.toggleStockTx;
+          if (this.expandedStockTxIds.has(id)) this.expandedStockTxIds.delete(id);
+          else this.expandedStockTxIds.add(id);
+          this.render();
+          return;
+        }
+
+        const toggleAllTxBtn = e.target.closest('[data-toggle-all-stock-txs]');
+        if (toggleAllTxBtn) {
+          if (toggleAllTxBtn.dataset.toggleAllStockTxs === 'expand') {
+            (this.state.stockLedger || []).forEach(tx => this.expandedStockTxIds.add(tx.id));
+          } else {
+            this.expandedStockTxIds.clear();
+          }
+          this.render();
+          return;
+        }
+
+        const loanLedFilterBtn = e.target.closest('[data-loan-ledger-filter]');
+        if (loanLedFilterBtn) {
+          this.state.ui.loanLedgerFilter = loanLedFilterBtn.dataset.loanLedgerFilter || 'all';
+          this.saveAndRender();
+          return;
+        }
+
+        const toggleLoanLedBtn = e.target.closest('[data-toggle-loan-ledger]');
+        if (toggleLoanLedBtn) {
+          const ym = toggleLoanLedBtn.dataset.toggleLoanLedger;
+          if (this.expandedLoanLedgerYms.has(ym)) this.expandedLoanLedgerYms.delete(ym);
+          else this.expandedLoanLedgerYms.add(ym);
+          this.render();
+          return;
+        }
+
+        const toggleAllLoanLedBtn = e.target.closest('[data-toggle-all-loan-ledgers]');
+        if (toggleAllLoanLedBtn) {
+          if (toggleAllLoanLedBtn.dataset.toggleAllLoanLedgers === 'expand') {
+            (this.state.loanLedger || []).forEach(r => this.expandedLoanLedgerYms.add(r.ym));
+          } else {
+            this.expandedLoanLedgerYms.clear();
           }
           this.render();
           return;
