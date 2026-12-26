@@ -89,6 +89,8 @@ window.Defaults = (function () {
         forceMobile: false,
         accordions: {
           params: false,
+          loansMaster: false,
+          carrySpread: true,
           clashCfg: false,
           divCfg: false,
           taxCfg: false,

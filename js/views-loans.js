@@ -40,12 +40,15 @@ window.ViewsLoans = (function () {
   function renderGlobalControlBar(state, loanRes) {
     const p = state.loanParams;
     const adj = loanRes.rateAdj;
-    const isCollapsed = state.ui.accordions.params;
+    const isCollapsed = Boolean(state.ui.accordions.params);
 
     return `<section class="card">
-      <button class="accordion-btn" data-toggle-acc="params" type="button">
-        <span>⚙️ 全域利率與升息壓力測試控制台（基準 ${p.baseDate}｜累計調幅 <strong class="${adj.totalFloatAdjPct > 0 ? 'text-danger' : (adj.totalFloatAdjPct < 0 ? 'text-ok' : '')}">${adj.totalFloatAdjPct >= 0 ? '+' : ''}${adj.totalFloatAdjPct.toFixed(3)}%</strong>）</span>
-        <span>${isCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+      <button class="accordion-btn" data-toggle-acc="params" type="button" aria-expanded="${isCollapsed ? 'false' : 'true'}">
+        <div class="accordion-head-main">
+          <div class="accordion-head-title">⚙️ 全域利率與升息壓力測試控制台</div>
+          <div class="accordion-head-sub tnum">基準 ${esc(p.baseDate)}｜累計調幅 <strong class="${adj.totalFloatAdjPct > 0 ? 'text-danger' : (adj.totalFloatAdjPct < 0 ? 'text-ok' : '')}">${adj.totalFloatAdjPct >= 0 ? '+' : ''}${adj.totalFloatAdjPct.toFixed(3)}%</strong>（已生效 ${adj.effSteps >= 0 ? '+' : ''}${adj.effSteps}碼 + 壓測 ${adj.stressSteps >= 0 ? '+' : ''}${adj.stressSteps}碼）</div>
+        </div>
+        <span class="accordion-toggle-pill">${isCollapsed ? '▼ 展開' : '▲ 收合'}</span>
       </button>
       <div class="accordion-body ${isCollapsed ? 'collapsed' : ''}">
         <div class="field-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:12px;">
@@ -96,6 +99,9 @@ window.ViewsLoans = (function () {
     const t = loanRes.totals;
     const covCls = loanRes.coveragePct >= 120 ? 'text-ok' : (loanRes.coveragePct >= 100 ? 'text-warn' : 'text-danger');
     const visibleItems = state.showPausedLoans ? loanRes.items : loanRes.items.filter(x => x.enabled);
+    const isLoansCollapsed = Boolean(state.ui.accordions.loansMaster);
+    const isCarryCollapsed = Boolean(state.ui.accordions.carrySpread);
+    const typeSummaryText = loanRes.byType.map(g => `${g.type} ${g.count}筆(${g.balShare.toFixed(0)}%)`).join('・');
 
     // Baseline comparison banner
     let baselineHtml = '';
@@ -124,8 +130,6 @@ window.ViewsLoans = (function () {
     }
 
     return `
-      ${renderGlobalControlBar(state, loanRes)}
-
       <!-- 6 Main Loan KPIs -->
       <div class="kpi-grid cols-6">
         <div class="kpi-card">
@@ -162,257 +166,281 @@ window.ViewsLoans = (function () {
 
       ${baselineHtml}
 
-      <!-- Loan Toolbar -->
+      <!-- Unified Collapsible Card: Multi-Loan Master Table + Loan Type Structure Summary -->
       <section class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">🏦 多筆貸款動態總控表（共 ${loanRes.items.length} 筆）</h2>
-            <div class="card-sub">支援一般房貸、理財型房貸（隨借隨還）、信用貸款與 10 層操作復原</div>
+        <button class="accordion-btn" data-toggle-acc="loansMaster" type="button" aria-expanded="${isLoansCollapsed ? 'false' : 'true'}">
+          <div class="accordion-head-main">
+            <div class="accordion-head-title">🏦 多筆貸款動態總控表 & 類型結構彙總（${t.activeCount}/${loanRes.items.length} 筆有效）</div>
+            <div class="accordion-head-sub tnum">本月應繳 ${fmtNT(t.monthly)}｜待繳本金 ${(t.bal / 10000).toFixed(1)}萬｜加權 ${t.weightedRate.toFixed(3)}%${typeSummaryText ? `｜${esc(typeSummaryText)}` : ''}</div>
           </div>
-          <div class="btn-row">
-            <button class="btn btn-sm" data-action="save-loan-baseline">📸 設為對比基準</button>
-            <button class="btn btn-sm" data-action="renumber-loans">🔢 重排編號</button>
-            <button class="btn btn-sm" data-action="undo-loan" ${undoCount === 0 ? 'disabled' : ''}>↩ 復原 (${undoCount})</button>
-            <label class="check-label"><input type="checkbox" ${state.showPausedLoans ? 'checked' : ''} data-action-toggle="showPausedLoans" /> 顯示停用 (${t.pausedCount})</label>
-            ${t.pausedCount > 0 ? `<button class="btn btn-sm btn-danger" data-action="purge-paused-loans">🧹 刪已停用</button>` : ''}
-          </div>
-        </div>
+          <span class="accordion-toggle-pill">${isLoansCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+        </button>
 
-        <!-- Desktop Loans Table -->
-        <div class="desktop-only table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>納入</th>
-                <th>編號</th>
-                <th>貸款名稱 / 銀行</th>
-                <th>類型 / 利率別</th>
-                <th class="r">核貸金額</th>
-                <th class="r">期數 / 寬限</th>
-                <th>起息 / 繳款日</th>
-                <th class="r">原率 → 適用</th>
-                <th class="r">已繳 / 剩餘</th>
-                <th>狀態</th>
-                <th class="r">本月應繳</th>
-                <th class="r">待繳本金</th>
-                <th class="r">寬限後月繳</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${visibleItems.map(l => {
-                const origIdx = state.loans.findIndex(x => x.id === l.id);
-                return `<tr class="${l.enabled ? '' : 'row-paused'}">
-                  <td><input type="checkbox" ${l.enabled ? 'checked' : ''} data-loan-toggle="${origIdx}" /></td>
-                  <td style="font-weight:800;">
-                    ${esc(l.id)}
-                    ${l.refiTag ? `<div class="badge badge-brand" style="margin-top:2px;">${esc(l.refiTag)}</div>` : ''}
-                  </td>
-                  <td style="font-weight:700;">${esc(l.name)}</td>
-                  <td>
-                    <span class="badge">${esc(l.type)}</span>
-                    <div class="text-muted" style="font-size:0.72rem;margin-top:2px;">${l.isFloat ? '機動(隨央行)' : '固定利率'}</div>
-                  </td>
-                  <td class="r">${Math.round(l.amount).toLocaleString()}</td>
-                  <td class="r">${l.totalPeriods}期 / ${l.grace}月</td>
-                  <td style="font-size:0.76rem;">${esc(l.startDate)}<div class="text-muted">每月 ${l.payDay} 日 · 下期 ${esc(l.nextPayDate)}</div></td>
-                  <td class="r">${l.origRate.toFixed(3)}% → <strong class="${l.effRate > l.origRate ? 'text-danger' : ''}">${l.effRate.toFixed(3)}%</strong></td>
-                  <td class="r">${l.paid} / ${l.rem}</td>
-                  <td><span class="badge ${l.status.includes('寬限') ? 'badge-warn' : 'badge-ok'}">${esc(l.status)}</span></td>
-                  <td class="r" style="font-weight:800;">${l.monthly.toLocaleString()}</td>
-                  <td class="r">${l.bal.toLocaleString()}</td>
-                  <td class="r">${l.postGrace.toLocaleString()}</td>
-                  <td>
-                    <div class="btn-row" style="flex-wrap:nowrap;gap:4px;">
-                      <button class="btn btn-sm" title="編輯" data-action="open-loan-modal" data-loan-idx="${origIdx}">✏️</button>
-                      <button class="btn btn-sm" title="攤還明細" data-action="open-schedule" data-loan-idx="${origIdx}">📅</button>
-                      <button class="btn btn-sm" title="複製" data-action="duplicate-loan" data-loan-idx="${origIdx}">📑</button>
-                      <button class="btn btn-sm btn-danger" title="刪除" data-action="delete-loan" data-loan-idx="${origIdx}">🗑️</button>
-                    </div>
-                  </td>
-                </tr>`;
-              }).join('')}
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Mobile Zero-Scroll Loan Cards -->
-        <div class="mobile-only m-list">
-          ${visibleItems.map(l => {
-            const origIdx = state.loans.findIndex(x => x.id === l.id);
-            return `<div class="m-card ${l.enabled ? '' : 'paused'}">
-              <div class="m-card-head">
-                <div>
-                  <div class="m-card-title">
-                    <span class="badge badge-brand">${esc(l.id)}</span>
-                    <span>${esc(l.name)}</span>
-                    ${l.refiTag ? `<span class="badge badge-warn">${esc(l.refiTag)}</span>` : ''}
-                  </div>
-                  <div class="m-card-sub">${esc(l.type)} · ${l.isFloat ? '機動利率' : '固定利率'} · 下期 ${esc(l.nextPayDate)}</div>
-                </div>
-                <span class="badge ${l.enabled ? (l.status.includes('寬限') ? 'badge-warn' : 'badge-ok') : ''}">${l.enabled ? esc(l.status) : '已停用'}</span>
-              </div>
-              <div class="m-kv-grid cols-3">
-                <div><div class="m-kv-lbl">本月應繳</div><div class="m-kv-val">${fmtNT(l.monthly)}</div></div>
-                <div><div class="m-kv-lbl">待繳本金</div><div class="m-kv-val">${(l.bal / 10000).toFixed(1)}萬</div></div>
-                <div><div class="m-kv-lbl">適用利率</div><div class="m-kv-val ${l.effRate > l.origRate ? 'text-danger' : ''}">${l.effRate.toFixed(3)}%</div></div>
-                <div><div class="m-kv-lbl">寬限後月繳</div><div class="m-kv-val">${fmtNT(l.postGrace)}</div></div>
-                <div><div class="m-kv-lbl">已繳/總期</div><div class="m-kv-val">${l.paid}/${l.totalPeriods}期</div></div>
-                <div><div class="m-kv-lbl">寬限期</div><div class="m-kv-val">${l.grace} 月</div></div>
-              </div>
-              <div class="m-actions">
-                <button class="btn btn-sm" data-loan-toggle-btn="${origIdx}">${l.enabled ? '⏸ 停用' : '▶ 啟用'}</button>
-                <button class="btn btn-sm btn-soft" data-action="open-loan-modal" data-loan-idx="${origIdx}">✏️ 編輯</button>
-                <button class="btn btn-sm" data-action="open-schedule" data-loan-idx="${origIdx}">📅 明細</button>
-                <button class="btn btn-sm" data-action="duplicate-loan" data-loan-idx="${origIdx}">📑 複製</button>
-                <button class="btn btn-sm btn-danger" data-action="delete-loan" data-loan-idx="${origIdx}">🗑️</button>
-              </div>
-            </div>`;
-          }).join('')}
-        </div>
-      </section>
-
-      <!-- Loan Type Structure Summary -->
-      <section class="card">
-        <div class="card-head">
-          <h2 class="card-title">📊 貸款類型結構彙總</h2>
-        </div>
-        <div class="desktop-only table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>貸款類型</th>
-                <th class="r">筆數</th>
-                <th class="r">核貸總額</th>
-                <th class="r">待繳本金</th>
-                <th class="r">預估待繳總額</th>
-                <th class="r">本月應繳</th>
-                <th class="r">寬限後月繳</th>
-                <th class="r">月繳佔比</th>
-                <th class="r">加權利率</th>
-                <th class="r">本金佔比</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${loanRes.byType.map(g => `<tr>
-                <td style="font-weight:700;">${esc(g.type)}</td>
-                <td class="r">${g.count}</td>
-                <td class="r">${Math.round(g.amount).toLocaleString()}</td>
-                <td class="r">${Math.round(g.bal).toLocaleString()}</td>
-                <td class="r">${Math.round(g.totalRem).toLocaleString()}</td>
-                <td class="r" style="font-weight:700;">${Math.round(g.monthly).toLocaleString()}</td>
-                <td class="r">${Math.round(g.postGrace).toLocaleString()}</td>
-                <td class="r">${g.monthlyShare.toFixed(1)}%</td>
-                <td class="r">${g.weightedRate.toFixed(3)}%</td>
-                <td class="r">${g.balShare.toFixed(1)}%</td>
-              </tr>`).join('')}
-            </tbody>
-            <tfoot>
-              <tr>
-                <td>總計</td>
-                <td class="r">${t.activeCount}</td>
-                <td class="r">${Math.round(t.amount).toLocaleString()}</td>
-                <td class="r">${Math.round(t.bal).toLocaleString()}</td>
-                <td class="r">${Math.round(t.totalRem).toLocaleString()}</td>
-                <td class="r">${Math.round(t.monthly).toLocaleString()}</td>
-                <td class="r">${Math.round(t.postGrace).toLocaleString()}</td>
-                <td class="r">100.0%</td>
-                <td class="r">${t.weightedRate.toFixed(3)}%</td>
-                <td class="r">100.0%</td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
-        <div class="mobile-only m-list">
-          ${loanRes.byType.map(g => `
-            <div class="m-card" style="box-shadow:none;background:var(--surface-2);">
-              <div class="m-card-head" style="margin-bottom:6px;">
-                <strong>${esc(g.type)} (${g.count} 筆)</strong>
-                <span class="badge badge-brand">${g.weightedRate.toFixed(3)}%</span>
-              </div>
-              <div class="m-kv-grid cols-3" style="margin-bottom:0;background:var(--surface);">
-                <div><div class="m-kv-lbl">待繳本金</div><div class="m-kv-val">${(g.bal / 10000).toFixed(1)}萬 (${g.balShare.toFixed(0)}%)</div></div>
-                <div><div class="m-kv-lbl">本月應繳</div><div class="m-kv-val">${fmtNT(g.monthly)}</div></div>
-                <div><div class="m-kv-lbl">寬限後</div><div class="m-kv-val">${fmtNT(g.postGrace)}</div></div>
-              </div>
+        <div class="accordion-body ${isLoansCollapsed ? 'collapsed' : ''}">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">🏦 多筆貸款動態總控表（共 ${loanRes.items.length} 筆）</h2>
+              <div class="card-sub">支援一般房貸、理財型房貸（隨借隨還）、信用貸款與 10 層操作復原</div>
             </div>
-          `).join('')}
+            <div class="btn-row">
+              <button class="btn btn-sm" data-action="save-loan-baseline">📸 設為對比基準</button>
+              <button class="btn btn-sm" data-action="renumber-loans">🔢 重排編號</button>
+              <button class="btn btn-sm" data-action="undo-loan" ${undoCount === 0 ? 'disabled' : ''}>↩ 復原 (${undoCount})</button>
+              <label class="check-label"><input type="checkbox" ${state.showPausedLoans ? 'checked' : ''} data-action-toggle="showPausedLoans" /> 顯示停用 (${t.pausedCount})</label>
+              ${t.pausedCount > 0 ? `<button class="btn btn-sm btn-danger" data-action="purge-paused-loans">🧹 刪已停用</button>` : ''}
+            </div>
+          </div>
+
+          <!-- Desktop Loans Table -->
+          <div class="desktop-only table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>納入</th>
+                  <th>編號</th>
+                  <th>貸款名稱 / 銀行</th>
+                  <th>類型 / 利率別</th>
+                  <th class="r">核貸金額</th>
+                  <th class="r">期數 / 寬限</th>
+                  <th>起息 / 繳款日</th>
+                  <th class="r">原率 → 適用</th>
+                  <th class="r">已繳 / 剩餘</th>
+                  <th>狀態</th>
+                  <th class="r">本月應繳</th>
+                  <th class="r">待繳本金</th>
+                  <th class="r">寬限後月繳</th>
+                  <th>操作</th>
+                </tr>
+              </thead>
+              <tbody>
+                ${visibleItems.map(l => {
+                  const origIdx = state.loans.findIndex(x => x.id === l.id);
+                  return `<tr class="${l.enabled ? '' : 'row-paused'}">
+                    <td><input type="checkbox" ${l.enabled ? 'checked' : ''} data-loan-toggle="${origIdx}" /></td>
+                    <td style="font-weight:800;">
+                      ${esc(l.id)}
+                      ${l.refiTag ? `<div class="badge badge-brand" style="margin-top:2px;">${esc(l.refiTag)}</div>` : ''}
+                    </td>
+                    <td style="font-weight:700;">${esc(l.name)}</td>
+                    <td>
+                      <span class="badge">${esc(l.type)}</span>
+                      <div class="text-muted" style="font-size:0.72rem;margin-top:2px;">${l.isFloat ? '機動(隨央行)' : '固定利率'}</div>
+                    </td>
+                    <td class="r">${Math.round(l.amount).toLocaleString()}</td>
+                    <td class="r">${l.totalPeriods}期 / ${l.grace}月</td>
+                    <td style="font-size:0.76rem;">${esc(l.startDate)}<div class="text-muted">每月 ${l.payDay} 日 · 下期 ${esc(l.nextPayDate)}</div></td>
+                    <td class="r">${l.origRate.toFixed(3)}% → <strong class="${l.effRate > l.origRate ? 'text-danger' : ''}">${l.effRate.toFixed(3)}%</strong></td>
+                    <td class="r">${l.paid} / ${l.rem}</td>
+                    <td><span class="badge ${l.status.includes('寬限') ? 'badge-warn' : 'badge-ok'}">${esc(l.status)}</span></td>
+                    <td class="r" style="font-weight:800;">${l.monthly.toLocaleString()}</td>
+                    <td class="r">${l.bal.toLocaleString()}</td>
+                    <td class="r">${l.postGrace.toLocaleString()}</td>
+                    <td>
+                      <div class="btn-row" style="flex-wrap:nowrap;gap:4px;">
+                        <button class="btn btn-sm" title="編輯" data-action="open-loan-modal" data-loan-idx="${origIdx}">✏️</button>
+                        <button class="btn btn-sm" title="攤還明細" data-action="open-schedule" data-loan-idx="${origIdx}">📅</button>
+                        <button class="btn btn-sm" title="複製" data-action="duplicate-loan" data-loan-idx="${origIdx}">📑</button>
+                        <button class="btn btn-sm btn-danger" title="刪除" data-action="delete-loan" data-loan-idx="${origIdx}">🗑️</button>
+                      </div>
+                    </td>
+                  </tr>`;
+                }).join('')}
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Mobile Zero-Scroll Loan Cards -->
+          <div class="mobile-only m-list">
+            ${visibleItems.map(l => {
+              const origIdx = state.loans.findIndex(x => x.id === l.id);
+              return `<div class="m-card ${l.enabled ? '' : 'paused'}">
+                <div class="m-card-head">
+                  <div>
+                    <div class="m-card-title">
+                      <span class="badge badge-brand">${esc(l.id)}</span>
+                      <span>${esc(l.name)}</span>
+                      ${l.refiTag ? `<span class="badge badge-warn">${esc(l.refiTag)}</span>` : ''}
+                    </div>
+                    <div class="m-card-sub">${esc(l.type)} · ${l.isFloat ? '機動利率' : '固定利率'} · 下期 ${esc(l.nextPayDate)}</div>
+                  </div>
+                  <span class="badge ${l.enabled ? (l.status.includes('寬限') ? 'badge-warn' : 'badge-ok') : ''}">${l.enabled ? esc(l.status) : '已停用'}</span>
+                </div>
+                <div class="m-kv-grid cols-3">
+                  <div><div class="m-kv-lbl">本月應繳</div><div class="m-kv-val">${fmtNT(l.monthly)}</div></div>
+                  <div><div class="m-kv-lbl">待繳本金</div><div class="m-kv-val">${(l.bal / 10000).toFixed(1)}萬</div></div>
+                  <div><div class="m-kv-lbl">適用利率</div><div class="m-kv-val ${l.effRate > l.origRate ? 'text-danger' : ''}">${l.effRate.toFixed(3)}%</div></div>
+                  <div><div class="m-kv-lbl">寬限後月繳</div><div class="m-kv-val">${fmtNT(l.postGrace)}</div></div>
+                  <div><div class="m-kv-lbl">已繳/總期</div><div class="m-kv-val">${l.paid}/${l.totalPeriods}期</div></div>
+                  <div><div class="m-kv-lbl">寬限期</div><div class="m-kv-val">${l.grace} 月</div></div>
+                </div>
+                <div class="m-actions">
+                  <button class="btn btn-sm" data-loan-toggle-btn="${origIdx}">${l.enabled ? '⏸ 停用' : '▶ 啟用'}</button>
+                  <button class="btn btn-sm btn-soft" data-action="open-loan-modal" data-loan-idx="${origIdx}">✏️ 編輯</button>
+                  <button class="btn btn-sm" data-action="open-schedule" data-loan-idx="${origIdx}">📅 明細</button>
+                  <button class="btn btn-sm" data-action="duplicate-loan" data-loan-idx="${origIdx}">📑 複製</button>
+                  <button class="btn btn-sm btn-danger" data-action="delete-loan" data-loan-idx="${origIdx}">🗑️</button>
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
+
+          <!-- Integrated Loan Type Structure Summary -->
+          <div class="loan-integrated-divider">
+            <div class="card-head" style="margin-bottom:10px;">
+              <div>
+                <h2 class="card-title">📊 貸款類型結構彙總</h2>
+                <div class="card-sub">依一般房貸、理財型房貸與信用貸款統計月繳與本金結構</div>
+              </div>
+              <span class="badge badge-brand tnum">加權 ${t.weightedRate.toFixed(3)}%</span>
+            </div>
+            <div class="desktop-only table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>貸款類型</th>
+                    <th class="r">筆數</th>
+                    <th class="r">核貸總額</th>
+                    <th class="r">待繳本金</th>
+                    <th class="r">預估待繳總額</th>
+                    <th class="r">本月應繳</th>
+                    <th class="r">寬限後月繳</th>
+                    <th class="r">月繳佔比</th>
+                    <th class="r">加權利率</th>
+                    <th class="r">本金佔比</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${loanRes.byType.map(g => `<tr>
+                    <td style="font-weight:700;">${esc(g.type)}</td>
+                    <td class="r">${g.count}</td>
+                    <td class="r">${Math.round(g.amount).toLocaleString()}</td>
+                    <td class="r">${Math.round(g.bal).toLocaleString()}</td>
+                    <td class="r">${Math.round(g.totalRem).toLocaleString()}</td>
+                    <td class="r" style="font-weight:700;">${Math.round(g.monthly).toLocaleString()}</td>
+                    <td class="r">${Math.round(g.postGrace).toLocaleString()}</td>
+                    <td class="r">${g.monthlyShare.toFixed(1)}%</td>
+                    <td class="r">${g.weightedRate.toFixed(3)}%</td>
+                    <td class="r">${g.balShare.toFixed(1)}%</td>
+                  </tr>`).join('')}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td>總計</td>
+                    <td class="r">${t.activeCount}</td>
+                    <td class="r">${Math.round(t.amount).toLocaleString()}</td>
+                    <td class="r">${Math.round(t.bal).toLocaleString()}</td>
+                    <td class="r">${Math.round(t.totalRem).toLocaleString()}</td>
+                    <td class="r">${Math.round(t.monthly).toLocaleString()}</td>
+                    <td class="r">${Math.round(t.postGrace).toLocaleString()}</td>
+                    <td class="r">100.0%</td>
+                    <td class="r">${t.weightedRate.toFixed(3)}%</td>
+                    <td class="r">100.0%</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+            <div class="mobile-only m-list">
+              ${loanRes.byType.map(g => `
+                <div class="m-card" style="box-shadow:none;background:var(--surface-2);">
+                  <div class="m-card-head" style="margin-bottom:6px;">
+                    <strong>${esc(g.type)} (${g.count} 筆)</strong>
+                    <span class="badge badge-brand">${g.weightedRate.toFixed(3)}%</span>
+                  </div>
+                  <div class="m-kv-grid cols-3" style="margin-bottom:0;background:var(--surface);">
+                    <div><div class="m-kv-lbl">待繳本金</div><div class="m-kv-val">${(g.bal / 10000).toFixed(1)}萬 (${g.balShare.toFixed(0)}%)</div></div>
+                    <div><div class="m-kv-lbl">本月應繳</div><div class="m-kv-val">${fmtNT(g.monthly)}</div></div>
+                    <div><div class="m-kv-lbl">寬限後</div><div class="m-kv-val">${fmtNT(g.postGrace)}</div></div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- Strategy 2: Carry Spread Guardrail & Idle Cash Decision Card -->
+      <!-- Strategy 2: Collapsible Carry Spread Guardrail & Idle Cash Decision Card -->
       ${(() => {
         const cs = computed.carrySpread;
         if (!cs) return '';
         const etfs = state.dividendConfig?.etfs || [];
         return `
         <section class="card">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">🏦 閒置現金決策卡｜提前還高利貸 vs. 買配息 ETF（安全利差儀表）</h2>
-              <div class="card-sub">扣除 54C 所得稅與二代健保 2.11% 後，實測「稅後淨殖利率 − 最高貸款利率」安全邊際</div>
-            </div>
-            <span class="badge ${cs.badgeClass}">${esc(cs.verdictLabel)}</span>
-          </div>
-
-          <div class="field-grid" style="margin-bottom:10px;">
-            <div class="field">
-              <label>試算閒置現金金額 (NT$)</label>
-              <input type="number" step="10000" min="10000" class="editable" value="${cs.idleCash}" data-strategy-input="idleCashAmount" />
-            </div>
-            <div class="field">
-              <label>對比目標配息 ETF</label>
-              <select class="editable" data-strategy-input="carryTargetEtfCode">
-                ${etfs.map(e => `<option value="${esc(e.code)}" ${cs.targetEtf && cs.targetEtf.code === e.code ? 'selected' : ''}>${esc(e.code)} ${esc(e.name)} (${(e.estYieldPct || 0).toFixed(1)}%)</option>`).join('')}
-              </select>
-            </div>
-            <div class="field">
-              <label>安全利差紅線 (%)</label>
-              <input type="number" step="0.5" min="0" max="10" class="editable" value="${cs.minSafeSpreadPct}" data-strategy-input="minSafeSpreadPct" />
-            </div>
-          </div>
-
-          <div class="btn-row" style="margin-bottom:12px;">
-            ${[100000, 300000, 500000].map(amt => `<button type="button" class="btn btn-sm ${cs.idleCash === amt ? 'btn-primary' : ''}" data-set-strategy="idleCashAmount" data-val="${amt}">${amt / 10000} 萬</button>`).join('')}
-            ${cs.defenseCashHint >= 10000 ? `<button type="button" class="btn btn-sm btn-soft" data-set-strategy="idleCashAmount" data-val="${cs.defenseCashHint}">帶入防禦現金池 (${fmtNT(cs.defenseCashHint)})</button>` : ''}
-          </div>
-
-          <div class="grid-2" style="margin-bottom:10px;">
-            <div class="m-card" style="box-shadow:none;background:var(--surface-2);border-left:3px solid var(--ok);">
-              <div class="m-card-head" style="margin-bottom:6px;">
-                <strong>🛡️ 方案 A｜提前還最高利率貸款</strong>
-                <span class="badge badge-ok">零波動・免稅確定</span>
+          <button class="accordion-btn" data-toggle-acc="carrySpread" type="button" aria-expanded="${isCarryCollapsed ? 'false' : 'true'}">
+            <div class="accordion-head-main">
+              <div class="accordion-head-title">
+                <span>🏦 閒置現金決策卡｜安全利差儀表</span>
+                <span class="badge ${cs.badgeClass}">${esc(cs.verdictLabel)}</span>
               </div>
-              <div style="font-size:0.78rem;color:var(--text-2);margin-bottom:8px;">${esc(cs.planA.label)}（有效利率 <strong>${cs.planA.ratePct.toFixed(3)}%</strong>）</div>
-              <div class="m-kv-grid cols-2" style="margin-bottom:0;background:var(--surface);">
-                <div><div class="m-kv-lbl">每年確定省息</div><div class="m-kv-val text-ok">+${fmtNT(cs.planA.annualSave)}</div></div>
-                <div><div class="m-kv-lbl">3 年累計省息</div><div class="m-kv-val text-ok">+${fmtNT(cs.planA.threeYrSave)}</div></div>
+              <div class="accordion-head-sub tnum">最高息貸款 ${cs.planA.ratePct.toFixed(3)}% vs. ${cs.targetEtf ? `${esc(cs.targetEtf.code)} 稅後 ${cs.targetEtf.afterTaxYieldPct.toFixed(2)}%` : '配息 ETF'}｜淨利差 <strong class="${cs.spreadVsHighestPct >= cs.minSafeSpreadPct ? 'text-ok' : 'text-warn'}">${cs.spreadVsHighestPct >= 0 ? '+' : ''}${cs.spreadVsHighestPct.toFixed(2)}%</strong>（紅線 ${cs.minSafeSpreadPct.toFixed(1)}%）</div>
+            </div>
+            <span class="accordion-toggle-pill">${isCarryCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+          </button>
+
+          <div class="accordion-body ${isCarryCollapsed ? 'collapsed' : ''}">
+            <div class="card-sub" style="margin-bottom:10px;">扣除 54C 所得稅與二代健保 2.11% 後，實測「稅後淨殖利率 − 最高貸款利率」安全邊際</div>
+
+            <div class="field-grid" style="margin-bottom:10px;">
+              <div class="field">
+                <label>試算閒置現金金額 (NT$)</label>
+                <input type="number" step="10000" min="10000" class="editable" value="${cs.idleCash}" data-strategy-input="idleCashAmount" />
+              </div>
+              <div class="field">
+                <label>對比目標配息 ETF</label>
+                <select class="editable" data-strategy-input="carryTargetEtfCode">
+                  ${etfs.map(e => `<option value="${esc(e.code)}" ${cs.targetEtf && cs.targetEtf.code === e.code ? 'selected' : ''}>${esc(e.code)} ${esc(e.name)} (${(e.estYieldPct || 0).toFixed(1)}%)</option>`).join('')}
+                </select>
+              </div>
+              <div class="field">
+                <label>安全利差紅線 (%)</label>
+                <input type="number" step="0.5" min="0" max="10" class="editable" value="${cs.minSafeSpreadPct}" data-strategy-input="minSafeSpreadPct" />
               </div>
             </div>
 
-            <div class="m-card" style="box-shadow:none;background:var(--surface-2);border-left:3px solid var(--brand-accent);">
-              <div class="m-card-head" style="margin-bottom:6px;">
-                <strong>📈 方案 B｜投入 ${cs.targetEtf ? `${esc(cs.targetEtf.code)} ${esc(cs.targetEtf.name)}` : '配息 ETF'}</strong>
-                ${cs.targetEtf?.premDisc ? `<span class="badge ${cs.targetEtf.premDisc.badgeClass}">${esc(cs.targetEtf.premDisc.label)}</span>` : '<span class="badge badge-brand">需承受市價波動</span>'}
+            <div class="btn-row" style="margin-bottom:12px;">
+              ${[100000, 300000, 500000].map(amt => `<button type="button" class="btn btn-sm ${cs.idleCash === amt ? 'btn-primary' : ''}" data-set-strategy="idleCashAmount" data-val="${amt}">${amt / 10000} 萬</button>`).join('')}
+              ${cs.defenseCashHint >= 10000 ? `<button type="button" class="btn btn-sm btn-soft" data-set-strategy="idleCashAmount" data-val="${cs.defenseCashHint}">帶入防禦現金池 (${fmtNT(cs.defenseCashHint)})</button>` : ''}
+            </div>
+
+            <div class="grid-2" style="margin-bottom:10px;">
+              <div class="m-card" style="box-shadow:none;background:var(--surface-2);border-left:3px solid var(--ok);">
+                <div class="m-card-head" style="margin-bottom:6px;">
+                  <strong>🛡️ 方案 A｜提前還最高利率貸款</strong>
+                  <span class="badge badge-ok">零波動・免稅確定</span>
+                </div>
+                <div style="font-size:0.78rem;color:var(--text-2);margin-bottom:8px;">${esc(cs.planA.label)}（有效利率 <strong>${cs.planA.ratePct.toFixed(3)}%</strong>）</div>
+                <div class="m-kv-grid cols-2" style="margin-bottom:0;background:var(--surface);">
+                  <div><div class="m-kv-lbl">每年確定省息</div><div class="m-kv-val text-ok">+${fmtNT(cs.planA.annualSave)}</div></div>
+                  <div><div class="m-kv-lbl">3 年累計省息</div><div class="m-kv-val text-ok">+${fmtNT(cs.planA.threeYrSave)}</div></div>
+                </div>
               </div>
-              <div style="font-size:0.78rem;color:var(--text-2);margin-bottom:8px;">
-                約可買 <strong>${cs.planB.estShares.toLocaleString()} 股</strong>｜毛殖利率 ${cs.targetEtf ? cs.targetEtf.grossYieldPct.toFixed(2) : '0.00'}% → 稅後淨殖利率 <strong>${cs.targetEtf ? cs.targetEtf.afterTaxYieldPct.toFixed(2) : '0.00'}%</strong>
-              </div>
-              <div class="m-kv-grid cols-2" style="margin-bottom:0;background:var(--surface);">
-                <div><div class="m-kv-lbl">預估年稅後淨配息</div><div class="m-kv-val">${fmtNT(cs.planB.annualNetDiv)}</div></div>
-                <div><div class="m-kv-lbl">相對方案 A 淨利差/年</div><div class="m-kv-val ${cs.planB.netSpreadAnnualAmt >= 0 ? 'text-up' : 'text-danger'}">${cs.planB.netSpreadAnnualAmt >= 0 ? '+' : ''}${fmtNT(cs.planB.netSpreadAnnualAmt)}</div></div>
+
+              <div class="m-card" style="box-shadow:none;background:var(--surface-2);border-left:3px solid var(--brand-accent);">
+                <div class="m-card-head" style="margin-bottom:6px;">
+                  <strong>📈 方案 B｜投入 ${cs.targetEtf ? `${esc(cs.targetEtf.code)} ${esc(cs.targetEtf.name)}` : '配息 ETF'}</strong>
+                  ${cs.targetEtf?.premDisc ? `<span class="badge ${cs.targetEtf.premDisc.badgeClass}">${esc(cs.targetEtf.premDisc.label)}</span>` : '<span class="badge badge-brand">需承受市價波動</span>'}
+                </div>
+                <div style="font-size:0.78rem;color:var(--text-2);margin-bottom:8px;">
+                  約可買 <strong>${cs.planB.estShares.toLocaleString()} 股</strong>｜毛殖利率 ${cs.targetEtf ? cs.targetEtf.grossYieldPct.toFixed(2) : '0.00'}% → 稅後淨殖利率 <strong>${cs.targetEtf ? cs.targetEtf.afterTaxYieldPct.toFixed(2) : '0.00'}%</strong>
+                </div>
+                <div class="m-kv-grid cols-2" style="margin-bottom:0;background:var(--surface);">
+                  <div><div class="m-kv-lbl">預估年稅後淨配息</div><div class="m-kv-val">${fmtNT(cs.planB.annualNetDiv)}</div></div>
+                  <div><div class="m-kv-lbl">相對方案 A 淨利差/年</div><div class="m-kv-val ${cs.planB.netSpreadAnnualAmt >= 0 ? 'text-up' : 'text-danger'}">${cs.planB.netSpreadAnnualAmt >= 0 ? '+' : ''}${fmtNT(cs.planB.netSpreadAnnualAmt)}</div></div>
+                </div>
               </div>
             </div>
-          </div>
 
-          <div class="callout ${cs.spreadVsHighestPct >= cs.minSafeSpreadPct ? 'ok' : 'warn'}" style="margin-bottom:0;">
-            <span style="font-size:0.79rem;">
-              📊 <strong>安全利差讀數</strong>：對最高利率貸款淨利差 <strong>${cs.spreadVsHighestPct >= 0 ? '+' : ''}${cs.spreadVsHighestPct.toFixed(2)}%</strong>（對全體貸款加權利率 ${cs.weightedLoanRate.toFixed(2)}% 淨利差 <strong>${cs.spreadVsWeightedPct >= 0 ? '+' : ''}${cs.spreadVsWeightedPct.toFixed(2)}%</strong>）${cs.planB.marginalNhiAnnual > 0 ? `｜已計入預估二代健保 ${fmtNT(cs.planB.marginalNhiAnnual)}/年` : ''}。
-            </span>
+            <div class="callout ${cs.spreadVsHighestPct >= cs.minSafeSpreadPct ? 'ok' : 'warn'}" style="margin-bottom:0;">
+              <span style="font-size:0.79rem;">
+                📊 <strong>安全利差讀數</strong>：對最高利率貸款淨利差 <strong>${cs.spreadVsHighestPct >= 0 ? '+' : ''}${cs.spreadVsHighestPct.toFixed(2)}%</strong>（對全體貸款加權利率 ${cs.weightedLoanRate.toFixed(2)}% 淨利差 <strong>${cs.spreadVsWeightedPct >= 0 ? '+' : ''}${cs.spreadVsWeightedPct.toFixed(2)}%</strong>）${cs.planB.marginalNhiAnnual > 0 ? `｜已計入預估二代健保 ${fmtNT(cs.planB.marginalNhiAnnual)}/年` : ''}。
+              </span>
+            </div>
           </div>
         </section>
         `;
       })()}
+
+      <!-- Global Rate & Stress-Test Control Bar (Positioned at Bottom) -->
+      ${renderGlobalControlBar(state, loanRes)}
     `;
   }
 
@@ -487,9 +515,9 @@ window.ViewsLoans = (function () {
         ` : ''}
 
         <!-- Collapsible Historical Rate Table -->
-        <button class="accordion-btn" data-toggle-acc="cbcHistory" type="button">
+        <button class="accordion-btn" data-toggle-acc="cbcHistory" type="button" aria-expanded="${showHist ? 'true' : 'false'}">
           <span>📜 歷次央行貼放利率調整清單 (共 ${cbc.history.length} 筆)</span>
-          <span>${showHist ? '▲ 收合' : '▼ 展開'}</span>
+          <span class="accordion-toggle-pill">${showHist ? '▲ 收合' : '▼ 展開'}</span>
         </button>
         <div class="accordion-body ${showHist ? '' : 'collapsed'}">
           <div class="table-wrap">
@@ -570,8 +598,6 @@ window.ViewsLoans = (function () {
     const halfStepMonthly = Math.round((t.floatingBal * 0.00125) / 12);
 
     return `
-      ${renderGlobalControlBar(state, loanRes)}
-
       <section class="card">
         <div class="card-head">
           <div>
@@ -637,6 +663,9 @@ window.ViewsLoans = (function () {
           }).join('')}
         </div>
       </section>
+
+      <!-- Global Rate & Stress-Test Control Bar (Positioned at Bottom) -->
+      ${renderGlobalControlBar(state, loanRes)}
     `;
   }
 
