@@ -31,6 +31,7 @@ window.ViewsLoans = (function () {
       </div>
       <div class="btn-row">
         <button class="btn btn-sm btn-primary" data-action="open-loan-modal" data-loan-idx="-1">＋ 新增貸款</button>
+        <button class="btn btn-sm btn-soft" data-action="open-calendar-export" data-preset="loans">📅 繳款日曆 (.ics)</button>
         <button class="btn btn-sm btn-soft" data-action="open-refi-wizard">🔄 轉貸 / 整併精靈</button>
       </div>
     </div>`;

@@ -1221,6 +1221,157 @@ window.Modals = (function () {
     });
   }
 
+  // =========================================================================
+  // 9. MOBILE CALENDAR (.ICS) REMINDER EXPORT MODAL
+  // =========================================================================
+  function openCalendarExportModal(app, preset = 'all') {
+    const opts = {
+      monthsAhead: 6,
+      remindDaysBefore: 1,
+      includeExDiv: preset !== 'loans',
+      includePayDiv: preset !== 'loans',
+      includeEstimatedDivs: true,
+      includeLoanPay: preset !== 'dividends',
+      includeGraceEnd: preset !== 'dividends',
+    };
+
+    const catBadge = {
+      grace_end: { text: '寬限期滿', cls: 'badge-danger' },
+      loan_pay: { text: '貸款扣款', cls: 'badge-warn' },
+      ex_div: { text: '除息日', cls: 'badge-brand' },
+      pay_div: { text: '配息入帳', cls: 'badge-ok' },
+    };
+
+    function renderPreview(body, foot) {
+      const events = window.Engines.collectCalendarEvents(app.state, opts);
+      const countEl = body.querySelector('#icsCountBadge');
+      const listEl = body.querySelector('#icsPreviewList');
+      const dlBtn = foot.querySelector('#mIcsDownloadBtn');
+
+      if (countEl) countEl.textContent = `共 ${events.length} 筆提醒`;
+      if (dlBtn) dlBtn.disabled = events.length === 0;
+
+      if (!listEl) return;
+      if (!events.length) {
+        listEl.innerHTML = `<div class="callout warn" style="margin-bottom:0;"><span>目前篩選條件下沒有符合的未來提醒，請勾選更多事件類型或拉長匯出區間。</span></div>`;
+        return;
+      }
+
+      const preview = events.slice(0, 10);
+      listEl.innerHTML = `
+        <div class="m-list" style="gap:6px;">
+          ${preview.map(ev => {
+            const b = catBadge[ev.category] || { text: '提醒', cls: '' };
+            return `<div class="callout" style="margin-bottom:0;padding:8px 10px;">
+              <div style="min-width:0;">
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:2px;">
+                  <span class="badge ${b.cls}">${b.text}</span>
+                  <strong class="tnum" style="font-size:0.8rem;">${esc(ev.date)}</strong>
+                  ${ev.estimated ? '<span class="badge">預估</span>' : ''}
+                </div>
+                <div style="font-size:0.8rem;font-weight:600;color:var(--text);">${esc(ev.title)}</div>
+              </div>
+            </div>`;
+          }).join('')}
+          ${events.length > preview.length ? `<div style="text-align:center;font-size:0.76rem;color:var(--text-3);padding:4px 0;">… 還有 ${events.length - preview.length} 筆提醒將一併匯出至 .ics 檔案</div>` : ''}
+        </div>
+      `;
+    }
+
+    const bodyHtml = `
+      <div class="field-grid" style="margin-bottom:12px;">
+        <div class="field">
+          <label>匯出未來區間</label>
+          <select id="icsMonths" class="editable">
+            <option value="3" ${opts.monthsAhead === 3 ? 'selected' : ''}>未來 3 個月</option>
+            <option value="6" ${opts.monthsAhead === 6 ? 'selected' : ''}>未來 6 個月（推薦）</option>
+            <option value="12" ${opts.monthsAhead === 12 ? 'selected' : ''}>未來 12 個月（全年）</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>手機通知時間（早上 09:00）</label>
+          <select id="icsRemind" class="editable">
+            <option value="1" ${opts.remindDaysBefore === 1 ? 'selected' : ''}>前 1 天 09:00 提醒（推薦）</option>
+            <option value="3" ${opts.remindDaysBefore === 3 ? 'selected' : ''}>前 3 天 09:00 提醒</option>
+            <option value="7" ${opts.remindDaysBefore === 7 ? 'selected' : ''}>前 7 天 09:00 提醒</option>
+            <option value="0" ${opts.remindDaysBefore === 0 ? 'selected' : ''}>當天早上 09:00 提醒</option>
+            <option value="-1">不設定推播通知（僅顯示於日曆）</option>
+          </select>
+        </div>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:12px;">
+        <label class="check-label"><input type="checkbox" id="icsExDiv" ${opts.includeExDiv ? 'checked' : ''} /> 📅 <strong>除息日提醒</strong>（提醒除息前買進與除息日重掛蛛網條件單）</label>
+        <label class="check-label"><input type="checkbox" id="icsPayDiv" ${opts.includePayDiv ? 'checked' : ''} /> 💰 <strong>配息發放日提醒</strong>（附預估配息金額）</label>
+        <label class="check-label"><input type="checkbox" id="icsLoanPay" ${opts.includeLoanPay ? 'checked' : ''} /> 🏦 <strong>貸款每月繳款日</strong>（所有啟用貸款與當月扣款金額）</label>
+        <label class="check-label"><input type="checkbox" id="icsGraceEnd" ${opts.includeGraceEnd ? 'checked' : ''} /> ⚠️ <strong>寬限期滿切換提醒</strong>（本息攤還首月特別警示）</label>
+        <label class="check-label"><input type="checkbox" id="icsEstDiv" ${opts.includeEstimatedDivs ? 'checked' : ''} /> 🔮 依 ETF 歷史配息週期自動推估尚未公告之未來除息／發放日（標註預估）</label>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+        <strong style="font-size:0.84rem;">即將匯出的提醒預覽</strong>
+        <span class="badge badge-brand" id="icsCountBadge">計算中…</span>
+      </div>
+      <div id="icsPreviewList" style="max-height:240px;overflow-y:auto;"></div>
+
+      <div style="font-size:0.75rem;color:var(--text-3);margin-top:10px;line-height:1.5;">
+        📲 <strong>手機匯入方式</strong>：iPhone（Safari）下載後直接點擊檔案即可一鍵加入 Apple 行事曆；Android / Google Calendar 點開即可匯入。每筆行程均具備唯一識別碼，日後更新重匯不會產生重複項目。
+      </div>
+    `;
+
+    open({
+      title: '📅 匯出手機日曆提醒 (.ics)',
+      wide: true,
+      bodyHtml,
+      footHtml: `
+        <button type="button" class="btn btn-soft" id="mIcsCloseBtn">關閉</button>
+        <button type="button" class="btn btn-primary" id="mIcsDownloadBtn">⬇️ 下載 .ics 日曆檔</button>
+      `,
+      onMount(body, foot) {
+        const syncOpts = () => {
+          opts.monthsAhead = Number(body.querySelector('#icsMonths').value) || 6;
+          opts.remindDaysBefore = Number(body.querySelector('#icsRemind').value);
+          opts.includeExDiv = body.querySelector('#icsExDiv').checked;
+          opts.includePayDiv = body.querySelector('#icsPayDiv').checked;
+          opts.includeLoanPay = body.querySelector('#icsLoanPay').checked;
+          opts.includeGraceEnd = body.querySelector('#icsGraceEnd').checked;
+          opts.includeEstimatedDivs = body.querySelector('#icsEstDiv').checked;
+          renderPreview(body, foot);
+        };
+
+        ['#icsMonths', '#icsRemind', '#icsExDiv', '#icsPayDiv', '#icsLoanPay', '#icsGraceEnd', '#icsEstDiv'].forEach(sel => {
+          body.querySelector(sel).addEventListener('change', syncOpts);
+        });
+
+        foot.querySelector('#mIcsDownloadBtn').addEventListener('click', () => {
+          const events = window.Engines.collectCalendarEvents(app.state, opts);
+          if (!events.length) {
+            app.toast('沒有可匯出的提醒事件', 'warn');
+            return;
+          }
+          const icsText = window.Engines.generateIcsCalendar(events, {
+            calName: '台股戰情 × 貸款配息提醒',
+            remindDaysBefore: opts.remindDaysBefore,
+          });
+          const blob = new Blob([icsText], { type: 'text/calendar;charset=utf-8' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          const stamp = new Date().toISOString().slice(0, 10);
+          a.href = url;
+          a.download = `tw-wealth-hub-reminders-${stamp}.ics`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1500);
+          app.toast(`📅 已下載日曆提醒檔（共 ${events.length} 筆行程），點開即可加入手機日曆！`, 'ok');
+        });
+
+        foot.querySelector('#mIcsCloseBtn').addEventListener('click', close);
+        renderPreview(body, foot);
+      },
+    });
+  }
+
   return {
     open,
     close,
@@ -1234,5 +1385,6 @@ window.Modals = (function () {
     openCbcRecordModal,
     openSettingsModal,
     openDataHealthModal,
+    openCalendarExportModal,
   };
 })();

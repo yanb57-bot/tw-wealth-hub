@@ -335,3 +335,88 @@ test('computeDataHealth flags stale snapshots, missing 54C, missing ex-dates, an
   assert.deepEqual(health.missingEtfExDate, ['00406A']);
   assert.ok(health.items.some(i => i.category === 'cbc'));
 });
+
+// =========================================================================
+// 8. Mobile Calendar (.ics / RFC 5545) Reminder Export Engine
+// =========================================================================
+test('collectCalendarEvents collects announced/estimated dividends, loan paydays, and grace-end alerts', () => {
+  const state = {
+    loanParams: { baseDate: '2026-12-26', stressSteps: 0 },
+    cbcRecords: [],
+    stocks: [
+      { code: '2330', name: '台積電', shares: 1000, div: 7.0, exDate: '2027-03-18' },
+    ],
+    loans: [
+      // Month 13 = 2027-02 -> grace ends in Feb 2027, payDay 31 clamps to 2027-02-28
+      { id: 'L01', name: '自住房貸', type: '一般房貸', enabled: true, amount: 6000000, origRate: 2.0, rateType: '固定', startDate: '2026-01-15', totalPeriods: 240, grace: 12, payDay: 31 },
+      { id: 'L99', name: '已停用貸款', type: '信用貸款', enabled: false, amount: 500000, origRate: 3.0, rateType: '固定', startDate: '2026-01-15', totalPeriods: 60, grace: 0, payDay: 10 },
+    ],
+    dividendConfig: {
+      postSwapTargetCode: '00919',
+      etfs: [
+        { code: '00919', name: '群益台灣精選高息', lots: 30, divPerShare: 1.25, months: [1, 4, 7, 10], lastExDate: '2026-12-16', lastPayDate: '2027-01-13' },
+      ],
+    },
+  };
+
+  const events = E.collectCalendarEvents(state, {
+    baseDate: '2026-12-26',
+    monthsAhead: 4, // Dec 2026 .. Mar 2027
+    includeExDiv: true,
+    includePayDiv: true,
+    includeEstimatedDivs: true,
+    includeLoanPay: true,
+    includeGraceEnd: true,
+  });
+
+  // Announced Jan 2027 payout for 00919 should appear once (not duplicated by estimated)
+  const janPays = events.filter(e => e.category === 'pay_div' && e.date.startsWith('2027-01'));
+  assert.equal(janPays.length, 1);
+  assert.equal(janPays[0].date, '2027-01-13');
+  assert.equal(janPays[0].estimated, false);
+
+  // Stock 2330 explicit future exDate in Mar 2027 included
+  assert.ok(events.some(e => e.category === 'ex_div' && e.date === '2027-03-18' && e.title.includes('2330')));
+
+  // Disabled loan L99 excluded; active loan L01 Feb 2027 clamps day 31 -> Feb 28 & flags grace_end
+  assert.equal(events.some(e => e.uid.includes('L99')), false);
+  const febGrace = events.find(e => e.category === 'grace_end' && e.date === '2027-02-28');
+  assert.ok(febGrace, 'Expected grace_end reminder on 2027-02-28');
+  const febLoan = events.find(e => e.category === 'loan_pay' && e.date === '2027-02-28');
+  assert.ok(febLoan, 'Expected loan_pay reminder on 2027-02-28');
+});
+
+test('generateIcsCalendar emits valid RFC 5545 CRLF output, alarms, escaping, and <=75-octet UTF-8 folding', () => {
+  const events = [
+    {
+      uid: 'loan-pay-L01-20270131@tw-wealth-hub',
+      date: '2027-01-31',
+      category: 'loan_pay',
+      title: '🏦 [貸款扣款] L01 一般房貸, 富邦銀行; NT$25,000',
+      description: '第一行提醒\n第二行：請確認帳戶餘額充足，避免扣款失敗影響信用評分與配息對撞現金流。',
+    },
+  ];
+
+  const ics = E.generateIcsCalendar(events, {
+    remindDaysBefore: 3,
+    nowUtc: new Date('2026-12-26T02:00:00Z'),
+  });
+
+  assert.ok(ics.startsWith('BEGIN:VCALENDAR\r\n'));
+  assert.ok(ics.endsWith('END:VCALENDAR\r\n'));
+  assert.ok(ics.includes('DTSTART;VALUE=DATE:20270131\r\n'));
+  assert.ok(ics.includes('DTEND;VALUE=DATE:20270201\r\n')); // Month rollover!
+  assert.ok(ics.includes('TRIGGER;RELATED=START:-P2DT15H\r\n')); // 3 days before at 09:00 AM
+  assert.ok(ics.includes('\\,') && ics.includes('\\;') && ics.includes('\\n'));
+
+  // Every physical CRLF line must be <= 75 UTF-8 bytes
+  const rawLines = ics.split('\r\n');
+  for (const line of rawLines) {
+    assert.ok(Buffer.byteLength(line, 'utf8') <= 75, `Line exceeded 75 UTF-8 octets: ${line}`);
+  }
+
+  // Disabled alarm option (-1) omits VALARM block
+  const icsNoAlarm = E.generateIcsCalendar(events, { remindDaysBefore: -1 });
+  assert.equal(icsNoAlarm.includes('BEGIN:VALARM'), false);
+});
+

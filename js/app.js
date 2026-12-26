@@ -618,6 +618,9 @@
         case 'open-health':
           window.Modals.openDataHealthModal(this);
           break;
+        case 'open-calendar-export':
+          window.Modals.openCalendarExportModal(this, el.dataset.preset || 'all');
+          break;
         case 'open-stock-modal':
           window.Modals.openStockModal(this, el.dataset.stockId || '');
           break;
