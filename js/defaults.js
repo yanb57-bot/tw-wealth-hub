@@ -91,6 +91,7 @@ window.Defaults = (function () {
         loanLedgerFilter: 'all',
         forceMobile: false,
         accordions: {
+          overviewActionCenter: true,
           params: false,
           loansMaster: false,
           carrySpread: true,
@@ -109,6 +110,10 @@ window.Defaults = (function () {
           divCfg: false,
           taxCfg: false,
           cbcHistory: false,
+        },
+        dismissedActions: {
+          date: '',
+          ids: [],
         },
       },
 
@@ -423,6 +428,10 @@ window.Defaults = (function () {
         ...(raw.ui || {}),
         subTabs: { ...def.ui.subTabs, ...((raw.ui && raw.ui.subTabs) || {}) },
         accordions: { ...def.ui.accordions, ...((raw.ui && raw.ui.accordions) || {}) },
+        dismissedActions: {
+          date: String(raw.ui?.dismissedActions?.date || ''),
+          ids: Array.isArray(raw.ui?.dismissedActions?.ids) ? [...new Set(raw.ui.dismissedActions.ids.map(String))] : [],
+        },
       },
       syncConfig: { ...def.syncConfig, ...(raw.syncConfig || {}) },
       strategyConfig: {

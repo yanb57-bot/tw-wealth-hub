@@ -2425,6 +2425,36 @@ body.force-mobile .mobile-only { display: block !important; }
   line-height: 1.38;
 }
 
+.action-row-ops {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.action-done-btn {
+  white-space: nowrap;
+  color: var(--ok);
+  border-color: var(--tw-down-border);
+  background: var(--surface);
+}
+
+.action-done-btn:hover {
+  background: var(--ok-soft);
+}
+
+@media (max-width: 520px) {
+  .action-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .action-row-ops {
+    justify-content: flex-end;
+    padding-top: 4px;
+    border-top: 1px dashed var(--border);
+  }
+}
+
 .tr-fill-box {
   margin-bottom: 10px;
   padding: 9px 11px;
