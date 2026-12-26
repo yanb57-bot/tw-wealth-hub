@@ -700,6 +700,153 @@ test('calcSpiderwebEntrySignal applies 4-filter guardrails (defense, range, MA b
   assert.equal(sigDef.canOperate, false);
 });
 
+// =========================================================================
+// 14. Total Return & Fill-Dividend Progress, Backup Reminder & Action Center
+// =========================================================================
+test('calcTotalReturnAndFill calculates ledger vs trailing total return and all fill-dividend states', () => {
+  const today = '2026-12-26';
+
+  // 1. Filled via fillStatus + real ledger dividends prioritized over trailing 1y
+  const stkFilled = {
+    code: '00919', name: '群益台灣精選高息', type: 'ETF',
+    shares: 10000, avgCost: 25, price: 24.8, div: 0.72, exDate: '2026-12-16',
+    annualDivPerShare: 2.88,
+    fillStatus: { exDate: '2026-12-16', div: 0.72, preExClose: 25.0, exRefPrice: 24.28, filled: true, fillDate: '2026-12-22', fillDays: 4 },
+  };
+  const ledger = [{ code: '00919', layer: '配息', amount: 15000 }];
+  const r1 = E.calcTotalReturnAndFill(stkFilled, ledger, null, today);
+  assert.equal(r1.totalReturn.divSourceType, 'ledger');
+  assert.equal(r1.totalReturn.divCash, 15000);
+  // Price PnL = (24.8 - 25) * 10000 = -2000 (-0.8%); Div = +15000 (+6.0%); Total = +13000 (+5.2%)
+  assert.equal(r1.totalReturn.pricePnl, -2000);
+  assert.equal(r1.totalReturn.totalReturnAmt, 13000);
+  assert.equal(r1.totalReturn.totalReturnPct, 5.2);
+  assert.equal(r1.fill.status, 'filled');
+  assert.equal(r1.fill.progressPct, 100);
+  assert.ok(r1.fill.shortLabel.includes('4日填息'));
+
+  // 2. Partial filling (50% progress) with trailing 1y fallback
+  const stkFilling = {
+    code: '00878', name: '國泰永續高股息', type: 'ETF',
+    shares: 10000, avgCost: 20, price: 20.5, div: 1.0, exDate: '2026-12-15',
+    annualDivPerShare: 2.0, preExClose: 21.0,
+    fillStatus: { exDate: '2026-12-15', div: 1.0, preExClose: 21.0, exRefPrice: 20.0, filled: false },
+  };
+  const r2 = E.calcTotalReturnAndFill(stkFilling, [], null, today);
+  assert.equal(r2.totalReturn.divSourceType, 'trailing1y');
+  assert.equal(r2.totalReturn.divCash, 20000);
+  assert.equal(r2.fill.status, 'filling');
+  assert.equal(r2.fill.progressPct, 50);
+  assert.equal(r2.fill.gapToFill, 0.5);
+
+  // 3. Underwater (貼息中)
+  const stkUnderwater = { ...stkFilling, price: 19.6 };
+  const r3 = E.calcTotalReturnAndFill(stkUnderwater, [], null, today);
+  assert.equal(r3.fill.status, 'underwater');
+  assert.equal(r3.fill.progressPct, 0);
+  assert.ok(r3.fill.shortLabel.includes('貼息'));
+
+  // 4. Past exDate missing preExClose -> pending_sync (never fabricated)
+  const etfPending = { code: '00929', name: '復華台灣科技優息', lots: 10, divPerShare: 0.15, months: [1,2,3,4,5,6,7,8,9,10,11,12], lastExDate: '2026-12-18', lastPrice: 18 };
+  const r4 = E.calcTotalReturnAndFill(etfPending, [], null, today);
+  assert.equal(r4.fill.status, 'pending_sync');
+  assert.equal(r4.fill.progressPct, null);
+  assert.equal(r4.totalReturn.hasHoldingBasis, false);
+  assert.equal(r4.totalReturn.trailingDivPerShare, 1.8);
+});
+
+test('computeBackupReminder enforces edit-without-backup, 7-day-with-edits, and 14-day thresholds', () => {
+  const now = Date.parse('2026-12-26T12:00:00Z');
+  const dayMs = 86400000;
+
+  // Fresh unedited state -> no nag
+  const idle = E.computeBackupReminder({ syncConfig: { lastBackupAt: '', lastDataEditAt: '' } }, now);
+  assert.equal(idle.needsBackup, false);
+  assert.equal(idle.severity, 'idle');
+
+  // Edited with no backup -> warn
+  const noBak = E.computeBackupReminder({ syncConfig: { lastBackupAt: '', lastDataEditAt: new Date(now - 3600000).toISOString() } }, now);
+  assert.equal(noBak.needsBackup, true);
+  assert.equal(noBak.severity, 'warn');
+
+  // Backed up 3 days ago with new edits -> still ok (< 7 days)
+  const recent = E.computeBackupReminder({
+    syncConfig: {
+      lastBackupAt: new Date(now - 3 * dayMs).toISOString(),
+      lastDataEditAt: new Date(now - 1 * dayMs).toISOString(),
+    },
+  }, now);
+  assert.equal(recent.needsBackup, false);
+  assert.equal(recent.severity, 'ok');
+
+  // Backed up 8 days ago with newer edits -> reminder triggered
+  const staleEdited = E.computeBackupReminder({
+    syncConfig: {
+      lastBackupAt: new Date(now - 8 * dayMs).toISOString(),
+      lastDataEditAt: new Date(now - 2 * dayMs).toISOString(),
+    },
+  }, now);
+  assert.equal(staleEdited.needsBackup, true);
+  assert.equal(staleEdited.daysSinceBackup, 8);
+
+  // Backed up 15 days ago even without edits -> reminder triggered
+  const veryOld = E.computeBackupReminder({
+    syncConfig: {
+      lastBackupAt: new Date(now - 15 * dayMs).toISOString(),
+      lastDataEditAt: new Date(now - 20 * dayMs).toISOString(),
+    },
+  }, now);
+  assert.equal(veryOld.needsBackup, true);
+  assert.equal(veryOld.severity, 'warn');
+});
+
+test('computeDailyActionCenter aggregates prioritized actions and returns allClear when calm', () => {
+  const now = Date.parse('2026-12-26T04:00:00Z'); // 2026-12-26 12:00 TPE
+  const calmState = {
+    stocks: [
+      {
+        id: 's1', code: '0050', name: '元大台灣50', type: 'ETF',
+        shares: 10000, avgCost: 90, price: 102, refHigh: 103, ma20: 100, ma60: 96, ma240: 88, nav: 102,
+        div: 0, splitRatio: 1, corePct: 50, defPct: 30, gridPct: 20, defenseModel: 'standard',
+        grid: { upper: 108, lower: 98, count: 4, sharesPerGrid: 500, discount: 0.28, minFee: 1 },
+      },
+    ],
+    stockLedger: [],
+    loans: [],
+    loanParams: { cbcBaseRate: 2.0 },
+    cbcOnline: { history: [{ date: '2026/03/21', rate: 2.0 }] },
+    dividendConfig: { etfs: [] },
+    syncConfig: { lastBackupAt: new Date(now - 86400000).toISOString(), lastDataEditAt: '' },
+  };
+  const calmRes = E.computeDailyActionCenter(calmState, { rebalancePlan: { needsRebalance: false, actions: [] } }, now);
+  assert.equal(calmRes.allClear, true);
+  assert.equal(calmRes.totalCount, 0);
+
+  // Busy state: defense stock + CBC diff + rebalance drift + overdue backup
+  const busyState = {
+    ...calmState,
+    stocks: [
+      { ...calmState.stocks[0], price: 94 }, // -8.7% from refHigh=103 -> defense triggered
+    ],
+    cbcOnline: { history: [{ date: '2026/12/20', rate: 2.25 }] },
+    syncConfig: { lastBackupAt: '', lastDataEditAt: new Date(now - 3600000).toISOString() },
+  };
+  const busyComputed = {
+    rebalancePlan: {
+      needsRebalance: true,
+      thresholdPct: 5,
+      actions: [{ bucketLabel: '科技成長', action: 'TRIM', amount: 50000, filterNote: '超配減碼' }],
+    },
+  };
+  const busyRes = E.computeDailyActionCenter(busyState, busyComputed, now);
+  assert.equal(busyRes.allClear, false);
+  assert.ok(busyRes.totalCount >= 4);
+  assert.equal(busyRes.items[0].jumpStockId, 's1'); // Defense is highest priority
+  assert.ok(busyRes.items.some(x => x.id === 'cbc-diff'));
+  assert.ok(busyRes.items.some(x => x.id === 'rebalance-drift'));
+  assert.ok(busyRes.items.some(x => x.action === 'quick-backup-json'));
+});
+
 
 
 

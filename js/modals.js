@@ -956,11 +956,12 @@ window.Modals = (function () {
     function renderSettings(body) {
       const sc = app.state.syncConfig;
       const dh = window.Engines.computeDataHealth(app.state);
+      const brHead = window.Engines.computeBackupReminder(app.state);
       body.innerHTML = `
         <div class="subtabs" style="margin-bottom:14px;width:100%;">
           <button type="button" class="subtab-btn ${activeTab === 'sync' ? 'active' : ''}" data-stab="sync">🔄 同步與診斷</button>
           <button type="button" class="subtab-btn ${activeTab === 'paste' ? 'active' : ''}" data-stab="paste">📋 智慧貼上</button>
-          <button type="button" class="subtab-btn ${activeTab === 'backup' ? 'active' : ''}" data-stab="backup">💾 備份與安裝</button>
+          <button type="button" class="subtab-btn ${activeTab === 'backup' ? 'active' : ''}" data-stab="backup">💾 備份與安裝${brHead.needsBackup ? ' <span style="color:var(--warn);">●</span>' : ''}</button>
         </div>
 
         ${activeTab === 'sync' ? `
@@ -1032,7 +1033,20 @@ window.Modals = (function () {
           </div>
         ` : ''}
 
-        ${activeTab === 'backup' ? `
+        ${activeTab === 'backup' ? (() => {
+          const br = window.Engines.computeBackupReminder(app.state);
+          const brCls = br.needsBackup ? 'warn' : (br.severity === 'ok' ? 'ok' : 'brand');
+          const lastDisp = br.lastBackupAt ? new Date(br.lastBackupAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false }) : '尚未匯出';
+          return `
+          <div class="callout ${brCls}">
+            <div>
+              <strong>${br.needsBackup ? '⚠️ 備份提醒：' : '🛡️ 備份狀態：'}${esc(br.statusLabel)}</strong><br>
+              <span>${esc(br.reason)}</span><br>
+              <span class="tnum" style="font-size:0.75rem;color:var(--text-2);">上次 JSON 備份時間：${esc(lastDisp)}</span>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" id="sExpJsonQuick">⬇️ 立即備份</button>
+          </div>
+
           <div class="callout brand">
             <div><strong>📲 手機安裝成桌面 App (PWA) & 版本更新</strong><br>
               ・<strong>iPhone (Safari)</strong>：點擊下方「分享」按鈕 → 選擇「加入主畫面」即可全螢幕操作。<br>
@@ -1062,7 +1076,8 @@ window.Modals = (function () {
             <div><strong>🔄 還原預設示範資料</strong>：將清除本機所有修改並恢復為預設組合。</div>
             <button type="button" class="btn btn-sm btn-danger" id="sResetBtn">重置資料</button>
           </div>
-        ` : ''}
+        `;
+        })() : ''}
       `;
 
       body.querySelectorAll('[data-stab]').forEach(btn => btn.addEventListener('click', () => {
@@ -1122,7 +1137,8 @@ window.Modals = (function () {
       } else if (activeTab === 'backup') {
         body.querySelector('#sPwaInstallBtn').addEventListener('click', () => app.promptPwaInstall());
         body.querySelector('#sForceRefreshBtn')?.addEventListener('click', () => app.forceRefreshApp());
-        body.querySelector('#sExpJson').addEventListener('click', () => app.exportJson());
+        body.querySelector('#sExpJsonQuick')?.addEventListener('click', () => { app.exportJson(); renderSettings(body); });
+        body.querySelector('#sExpJson').addEventListener('click', () => { app.exportJson(); renderSettings(body); });
         body.querySelector('#sExpCsv').addEventListener('click', () => app.exportCsv());
         body.querySelector('#sPrintBtn').addEventListener('click', () => { close(); setTimeout(() => window.print(), 150); });
         body.querySelector('#sImpJson').addEventListener('change', e => {

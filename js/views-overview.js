@@ -20,7 +20,7 @@ window.ViewsOverview = (function () {
   }
 
   function render(state, computed) {
-    const { portSum, divRes, loanRes, clashRes } = computed;
+    const { portSum, divRes, loanRes, clashRes, actionCenter, backupReminder } = computed;
     const totalAssets = portSum.totalEquity + (Number(state.dividendConfig.initialPool) || 0);
     const netWorth = totalAssets - loanRes.totals.bal;
     const latestCbc = state.cbcOnline.history?.[0];
@@ -28,6 +28,61 @@ window.ViewsOverview = (function () {
 
     const covColor = loanRes.coveragePct >= 120 ? '#34d399' : (loanRes.coveragePct >= 100 ? '#fbbf24' : '#f87171');
     const pnlColor = portSum.totalPnl >= 0 ? '#fca5a5' : '#6ee7b7';
+
+    // Daily Action Center items (top 5 prioritized actionable tasks)
+    const ac = actionCenter || { items: [], urgentCount: 0, totalCount: 0, allClear: true };
+    const topActionItems = ac.items.slice(0, 5);
+    const extraActionCount = Math.max(0, ac.items.length - topActionItems.length);
+
+    const actionCenterHtml = `
+      <section class="card action-center-card ${ac.allClear ? 'all-clear' : (ac.urgentCount > 0 ? 'has-urgent' : '')}">
+        <div class="card-head" style="margin-bottom:${ac.allClear ? '6px' : '10px'};">
+          <div>
+            <h2 class="card-title">🎯 今日行動中心</h2>
+            <div class="card-sub">集中顯示今天真正需要處理的減碼、蛛網、7日除息繳款、再平衡與備份提醒</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;">
+            ${backupReminder?.needsBackup ? `<button type="button" class="btn btn-sm btn-primary" data-action="quick-backup-json">⬇️ 一鍵備份</button>` : ''}
+            <span class="badge ${ac.allClear ? 'badge-ok' : (ac.urgentCount > 0 ? 'badge-danger' : 'badge-brand')}">
+              ${ac.allClear ? '✅ 今日無須操作' : `${ac.totalCount} 項待辦`}
+            </span>
+          </div>
+        </div>
+        ${ac.allClear ? `
+          <div class="callout ok" style="margin-bottom:0;">
+            <div>
+              <strong>✅ 今日無須操作，紀律續抱</strong>
+              <div style="font-size:0.76rem;color:var(--text-2);margin-top:2px;">持股防禦線、蛛網掛單、未來 7 日除息／繳款、再平衡門檻與本機備份皆在安全範圍。</div>
+            </div>
+            <button type="button" class="health-chip ${computed.dataHealth.status}" data-action="open-health">
+              <span class="health-dot"></span>
+              <span>${computed.dataHealth.status === 'ok' ? '資料健康' : `資料待檢(${computed.dataHealth.warningCount})`}</span>
+            </button>
+          </div>
+        ` : `
+          <div class="m-list" style="gap:7px;">
+            ${topActionItems.map(item => {
+              const clickAttr = item.action
+                ? `data-action="${esc(item.action)}"`
+                : (item.jumpStockId
+                  ? `data-jump-stock="${esc(item.jumpStockId)}" data-jump-sub="${esc(item.jumpSub || 'defense')}"`
+                  : `data-jump-tab="${esc(item.jumpTab || 'overview')}" data-jump-sub="${esc(item.jumpSub || '')}"`);
+              return `<div class="action-row sev-${esc(item.severity || 'info')}" ${clickAttr}>
+                <div class="action-row-main">
+                  <div class="action-row-top">
+                    <span class="badge ${esc(item.badgeClass || 'badge-brand')}">${esc(item.badge)}</span>
+                    <span class="action-row-title">${esc(item.title)}</span>
+                  </div>
+                  <div class="action-row-sub tnum">${esc(item.subtitle)}</div>
+                </div>
+                <span class="btn btn-sm ${item.action === 'quick-backup-json' ? 'btn-primary' : 'btn-soft'}" style="white-space:nowrap;flex-shrink:0;">${esc(item.ctaLabel || '前往 →')}</span>
+              </div>`;
+            }).join('')}
+            ${extraActionCount > 0 ? `<div style="font-size:0.73rem;color:var(--text-3);text-align:right;padding-top:2px;">另有 ${extraActionCount} 項次要提醒，可於下方雷達或各分頁檢視</div>` : ''}
+          </div>
+        `}
+      </section>
+    `;
 
     // Combine alerts from BOTH systems
     const combinedAlerts = [];
@@ -89,6 +144,9 @@ window.ViewsOverview = (function () {
     );
 
     return `
+      <!-- Daily Action Center -->
+      ${actionCenterHtml}
+
       <!-- Unified Wealth Hero Card -->
       <section class="hero-card">
         <div class="hero-top">

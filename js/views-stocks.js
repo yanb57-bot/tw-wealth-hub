@@ -120,6 +120,10 @@ window.ViewsStocks = (function () {
               const pd = E.calcPremiumDiscount(s);
               const ma = E.calcMaPosition(s);
               const entry = E.calcSpiderwebEntrySignal(s, state.stockLedger);
+              const matchedEtf = (state.dividendConfig?.etfs || []).find(e => e.code === s.code) || null;
+              const trf = E.calcTotalReturnAndFill(s, state.stockLedger, matchedEtf);
+              const tr = trf.totalReturn;
+              const fl = trf.fill;
               const priceCls = dc.cssClass;
               const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
               const chgSign = dc.change > 0 ? '+' : '';
@@ -145,9 +149,11 @@ window.ViewsStocks = (function () {
                   <input type="number" step="0.05" class="editable cell-input ${priceCls}" style="font-weight:800;" value="${s.price}" data-stock-inline="${esc(s.id)}" data-field="price" />
                   ${chgText ? `<div class="tnum ${priceCls || 'text-muted'}" style="font-size:0.7rem;font-weight:700;margin-top:2px;">${chgText}</div>` : ''}
                 </td>
-                <td class="r" style="min-width:116px;">
+                <td class="r" style="min-width:132px;">
                   <input type="number" step="0.05" class="editable cell-input" value="${s.avgCost}" data-stock-inline="${esc(s.id)}" data-field="avgCost" />
-                  <div class="tnum ${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-size:0.72rem;font-weight:700;">${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</div>
+                  <div class="tnum ${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-size:0.71rem;font-weight:700;">價差 ${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</div>
+                  ${tr.hasHoldingBasis && tr.divCash > 0 ? `<div class="tnum ${tr.totalReturnAmt >= 0 ? 'text-up' : 'text-down'}" style="font-size:0.69rem;font-weight:800;" title="${esc(tr.divSourceLabel)} ${fmtNT(tr.divCash)}">含息 ${tr.totalReturnPct >= 0 ? '+' : ''}${tr.totalReturnPct.toFixed(1)}%</div>` : ''}
+                  ${fl.status !== 'none' ? `<div style="margin-top:2px;"><span class="badge ${fl.badgeClass}" title="${esc(fl.detailText)}">${esc(fl.shortLabel)}</span></div>` : ''}
                 </td>
                 <td class="r" style="min-width:148px;">
                   <div style="display:flex;gap:4px;">
@@ -201,12 +207,17 @@ window.ViewsStocks = (function () {
         const ma = E.calcMaPosition(s);
         const entry = E.calcSpiderwebEntrySignal(s, state.stockLedger);
         const em = entry.metrics;
+        const matchedEtf = (state.dividendConfig?.etfs || []).find(e => e.code === s.code) || null;
+        const trf = E.calcTotalReturnAndFill(s, state.stockLedger, matchedEtf);
+        const tr = trf.totalReturn;
+        const fl = trf.fill;
         const entryBoxCls = entry.status === 'ready' ? 'status-ok' : ((entry.status === 'near_buy' || entry.status === 'near_sell') ? 'status-near' : (entry.status === 'pause_defense' ? 'status-pause' : 'status-warn'));
         const isExpanded = expSet.has(s.id);
         const priceCls = dc.cssClass;
         const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
         const chgSign = dc.change > 0 ? '+' : '';
         const chgShort = s.prevClose > 0 ? `${chgArrow}${chgSign}${dc.changePct.toFixed(2)}%` : '';
+        const fillBarPct = fl.progressPct !== null ? Math.max(fl.status === 'underwater' ? 6 : 0, Math.min(100, Math.round(fl.progressPct))) : 0;
         return `<div class="m-card collapsible ${isExpanded ? 'expanded' : ''}">
           <button type="button" class="m-card-toggle" data-toggle-stock-card="${esc(s.id)}" aria-expanded="${isExpanded ? 'true' : 'false'}">
             <div class="m-card-head" style="margin-bottom:0;align-items:center;">
@@ -241,6 +252,10 @@ window.ViewsStocks = (function () {
                   </span>
                 </div>
               </div>
+              <div class="tr-compact-strip tnum">
+                <span>${tr.hasHoldingBasis ? `含息 <strong class="${tr.totalReturnAmt >= 0 ? 'text-up' : 'text-down'}">${tr.totalReturnPct >= 0 ? '+' : ''}${tr.totalReturnPct.toFixed(1)}%</strong>${tr.divCash > 0 ? ` <span class="text-muted">(${esc(tr.divSourceLabel)})</span>` : ''}` : '<span class="text-muted">含息待輸入均價</span>'}</span>
+                ${fl.status !== 'none' ? `<span class="badge ${fl.badgeClass}">${esc(fl.shortLabel)}</span>` : '<span class="text-muted">無除息</span>'}
+              </div>
               <div class="grid-entry-strip tnum">
                 <span class="badge ${entry.badgeClass}">${esc(entry.compactLabel)}</span>
                 <span class="text-muted">${entry.canOperate && entry.nextBuy && entry.nextSell ? `買 ${E.fmtPrice(entry.nextBuy, s.type)} · 賣 ${E.fmtPrice(entry.nextSell, s.type)} · ${em.avgStepPct.toFixed(1)}%/格` : `第1防禦 ${E.fmtPrice(em.def1Price, s.type)}`}</span>
@@ -263,6 +278,28 @@ window.ViewsStocks = (function () {
                   <div class="text-muted tnum" style="font-size:0.66rem;">高 ${E.fmtPrice(s.refHigh, s.type)}</div>
                 </div>
                 <div><div class="m-kv-lbl">回檔%</div><div class="m-kv-val ${dd < 0 ? 'text-down' : 'text-up'}">${dd >= 0 ? '+' : ''}${dd.toFixed(1)}%</div></div>
+              </div>
+
+              <div class="tr-fill-box">
+                <div class="tr-fill-head">
+                  <strong style="font-size:0.78rem;">🔄 實質含息總報酬 & 填息進度</strong>
+                  <span class="badge ${fl.badgeClass}">${esc(fl.shortLabel)}</span>
+                </div>
+                ${tr.hasHoldingBasis ? `
+                  <div class="tr-fill-metrics tnum">
+                    <span>價差 <strong class="${tr.pricePnl >= 0 ? 'text-up' : 'text-down'}">${tr.priceRoiPct >= 0 ? '+' : ''}${tr.priceRoiPct.toFixed(1)}%</strong> ＋ 息 <strong class="text-ok">+${tr.divYieldOnCostPct.toFixed(1)}%</strong></span>
+                    <span class="${tr.totalReturnAmt >= 0 ? 'text-up' : 'text-down'}" style="font-weight:800;">含息 ${tr.totalReturnPct >= 0 ? '+' : ''}${tr.totalReturnPct.toFixed(1)}% (${fmtSign(tr.totalReturnAmt)})</span>
+                  </div>
+                  <div class="tr-fill-note tnum" style="margin-bottom:${fl.progressPct !== null ? '6px' : '2px'};">
+                    ${esc(tr.divSourceLabel)} ${fmtNT(tr.divCash)}${tr.trailingDivPerShare > 0 ? ` · 近1年每股 $${tr.trailingDivPerShare.toFixed(2)}（殖利率 ${tr.estAnnualYieldPct.toFixed(1)}%）` : ''}
+                  </div>
+                ` : `<div class="tr-fill-note">請設定均價以計算實質含息總報酬</div>`}
+                ${fl.progressPct !== null ? `
+                  <div class="tr-fill-bar-wrap">
+                    <div class="tr-fill-bar"><div class="tr-fill-bar-fill ${esc(fl.status)}" style="width:${fillBarPct}%;"></div></div>
+                    <div class="tr-fill-note tnum">${esc(fl.detailText)}</div>
+                  </div>
+                ` : `<div class="tr-fill-note tnum">${esc(fl.detailText)}</div>`}
               </div>
 
               <div class="ma-box">
@@ -313,7 +350,7 @@ window.ViewsStocks = (function () {
 
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.76rem;margin-bottom:10px;padding:0 2px;">
                 <span class="text-muted tnum">配息 ${s.div}${pd && pd.nav ? ` · 淨值 ${pd.nav.toFixed(2)}` : ''}</span>
-                <span class="tnum ${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-weight:800;">損益 ${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</span>
+                <span class="tnum ${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-weight:800;">價差 ${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</span>
               </div>
               <div class="m-actions">
                 <button class="btn btn-sm" data-jump-stock="${esc(s.id)}" data-jump-sub="defense">🛡️ 防禦</button>

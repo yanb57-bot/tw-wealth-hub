@@ -259,6 +259,7 @@ def fetch_yahoo_symbol(code, market):
             latest_close = closes[-1][1] if closes else None
             adj_closes = []
             adj_highs = []
+            series_by_date = {}
             for ts, val in closes:
                 v = val
                 for sp in split_list:
@@ -269,6 +270,8 @@ def fetch_yahoo_symbol(code, market):
                     if ts < sp_ts and r > 1.2 and latest_close and v > latest_close * (r * 0.6):
                         v = v / r
                 adj_closes.append(v)
+                d_str = datetime.fromtimestamp(ts, TZ_TAIPEI).strftime("%Y-%m-%d")
+                series_by_date[d_str] = [v, v]
             for ts, val in highs:
                 v = val
                 for sp in split_list:
@@ -279,6 +282,12 @@ def fetch_yahoo_symbol(code, market):
                     if ts < sp_ts and r > 1.2 and latest_close and v > latest_close * (r * 0.6):
                         v = v / r
                 adj_highs.append(v)
+                d_str = datetime.fromtimestamp(ts, TZ_TAIPEI).strftime("%Y-%m-%d")
+                if d_str in series_by_date:
+                    series_by_date[d_str][1] = max(series_by_date[d_str][1], v)
+                else:
+                    series_by_date[d_str] = [v, v]
+            series = [(d_k, round(pair[0], 4), round(pair[1], 4)) for d_k, pair in sorted(series_by_date.items())]
 
             price = parse_float(meta.get("regularMarketPrice")) or (adj_closes[-1] if adj_closes else None)
             prev_close = (adj_closes[-2] if len(adj_closes) >= 2 else None) or parse_float(meta.get("previousClose")) or parse_float(meta.get("chartPreviousClose")) or price
@@ -308,6 +317,7 @@ def fetch_yahoo_symbol(code, market):
                 "ma240": ma240,
                 "high3m": high3m,
                 "high1y": high1y,
+                "series": series,
                 "market": "上櫃" if sfx == ".TWO" else "上市",
                 "enName": meta.get("shortName") or meta.get("longName") or "",
                 "dividends": divs,
@@ -830,6 +840,84 @@ def fetch_market_indices(taiex_mis):
     return bundle
 
 
+def compute_fill_and_annual_div(series, merged_divs, current_price, today_str):
+    """Compute trailing 12-month cash dividend per share and most recent ex-dividend fill status."""
+    annual_div = 0.0
+    try:
+        today_dt = datetime.strptime(today_str, "%Y-%m-%d")
+    except Exception:
+        today_dt = NOW_TPE.replace(tzinfo=None)
+
+    past_divs = []
+    for d in (merged_divs or []):
+        ex_d = str(d.get("exDate") or "")
+        amt = parse_float(d.get("div")) or 0.0
+        if len(ex_d) != 10 or amt <= 0:
+            continue
+        if ex_d <= today_str:
+            past_divs.append((ex_d, amt))
+            try:
+                ex_dt = datetime.strptime(ex_d, "%Y-%m-%d")
+                if 0 <= (today_dt - ex_dt).days <= 366:
+                    annual_div += amt
+            except Exception:
+                pass
+
+    annual_div_out = round(annual_div, 4) if annual_div > 0 else None
+
+    if not past_divs or not series:
+        return None, annual_div_out, None
+
+    latest_ex, latest_amt = past_divs[0]
+    pre_ex_close = None
+    for d_str, close_v, _high_v in series:
+        if d_str < latest_ex and close_v and close_v > 0:
+            pre_ex_close = close_v
+        elif d_str >= latest_ex:
+            break
+
+    if not pre_ex_close or pre_ex_close <= 0:
+        return None, annual_div_out, None
+
+    ex_ref_price = round(max(0.01, pre_ex_close - latest_amt), 4)
+    post_bars = [(d_str, c_v, h_v) for (d_str, c_v, h_v) in series if d_str >= latest_ex]
+
+    filled = False
+    fill_date = ""
+    fill_days = None
+    post_ex_high = None
+
+    for idx, (d_str, c_v, h_v) in enumerate(post_bars):
+        bar_peak = max(c_v or 0.0, h_v or 0.0)
+        if bar_peak > 0 and (post_ex_high is None or bar_peak > post_ex_high):
+            post_ex_high = bar_peak
+        if not filled and bar_peak >= pre_ex_close - 1e-6:
+            filled = True
+            fill_date = d_str
+            fill_days = idx + 1
+
+    if current_price and current_price > 0 and today_str >= latest_ex:
+        if post_ex_high is None or current_price > post_ex_high:
+            post_ex_high = current_price
+        if not filled and current_price >= pre_ex_close - 1e-6:
+            filled = True
+            fill_date = today_str
+            last_bar_date = post_bars[-1][0] if post_bars else ""
+            fill_days = max(1, len(post_bars) + (0 if last_bar_date == today_str else 1))
+
+    fill_status = {
+        "exDate": latest_ex,
+        "div": round(latest_amt, 4),
+        "preExClose": round(pre_ex_close, 4),
+        "exRefPrice": ex_ref_price,
+        "filled": filled,
+        "fillDate": fill_date,
+        "fillDays": fill_days,
+        "postExHigh": round(post_ex_high, 4) if post_ex_high else None,
+    }
+    return round(pre_ex_close, 4), annual_div_out, fill_status
+
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     data_dir = os.path.join(root, "data")
@@ -844,6 +932,7 @@ def main():
     upcoming_divs = fetch_twse_upcoming_dividends()
     twse_54c_map = fetch_twse_etf_54c()
     cbc = fetch_cbc_data()
+    today_str = NOW_TPE.strftime("%Y-%m-%d")
 
     symbols_data = {}
     for code in TRACKED_SYMBOLS:
@@ -890,6 +979,13 @@ def main():
         if price and price > 0 and latest_div and months:
             est_yield = round((latest_div * len(months) / price) * 100, 2)
 
+        pre_ex_close, annual_div_ps, fill_status = compute_fill_and_annual_div(
+            yh.get("series") if yh else [],
+            merged_divs,
+            price,
+            today_str,
+        )
+
         c54_info = build_c54_info_for_symbol(code, name, twse_54c_map, fm_divs)
         nav_info = etf_nav_map.get(code)
         nav_val = nav_info["nav"] if nav_info else None
@@ -914,6 +1010,9 @@ def main():
             "splitDate": yh["splitDate"] if yh else "",
             "latestDiv": latest_div if latest_div is not None else 0,
             "avgDiv": avg_div if avg_div is not None else 0,
+            "annualDivPerShare": annual_div_ps,
+            "preExClose": pre_ex_close,
+            "fillStatus": fill_status,
             "lastExDate": merged_divs[0]["exDate"] if merged_divs else "",
             "lastPayDate": merged_divs[0]["payDate"] if merged_divs else "",
             "payoutMonths": months,
