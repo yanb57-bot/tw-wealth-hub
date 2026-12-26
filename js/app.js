@@ -15,6 +15,7 @@
     c54QueryCode: '',
     c54QueryResult: null,
     expandedStockIds: new Set(),
+    expandedEtfCodes: new Set(),
 
     init() {
       this.state = this.loadState();
@@ -111,7 +112,7 @@
       const mainEl = document.getElementById('appMain');
       if (tab === 'overview') mainEl.innerHTML = window.ViewsOverview.render(this.state, computed);
       else if (tab === 'stocks') mainEl.innerHTML = window.ViewsStocks.render(this.state, computed, this.expandedStockIds);
-      else if (tab === 'clash') mainEl.innerHTML = window.ViewsClash.render(this.state, computed, { c54QueryCode: this.c54QueryCode, c54QueryResult: this.c54QueryResult });
+      else if (tab === 'clash') mainEl.innerHTML = window.ViewsClash.render(this.state, computed, { c54QueryCode: this.c54QueryCode, c54QueryResult: this.c54QueryResult, expandedEtfCodes: this.expandedEtfCodes });
       else if (tab === 'loans') mainEl.innerHTML = window.ViewsLoans.render(this.state, computed, this.loanUndoStack.length);
       else if (tab === 'ledger') mainEl.innerHTML = window.ViewsLedger.render(this.state, computed);
     },
@@ -560,6 +561,33 @@
           return;
         }
 
+        const calModeBtn = e.target.closest('[data-cal-mode]');
+        if (calModeBtn) {
+          this.state.ui.calendarMode = calModeBtn.dataset.calMode;
+          this.saveAndRender();
+          return;
+        }
+
+        const toggleEtfBtn = e.target.closest('[data-toggle-etf-card]');
+        if (toggleEtfBtn) {
+          const code = toggleEtfBtn.dataset.toggleEtfCard;
+          if (this.expandedEtfCodes.has(code)) this.expandedEtfCodes.delete(code);
+          else this.expandedEtfCodes.add(code);
+          this.render();
+          return;
+        }
+
+        const toggleAllEtfBtn = e.target.closest('[data-toggle-all-etf-cards]');
+        if (toggleAllEtfBtn) {
+          if (toggleAllEtfBtn.dataset.toggleAllEtfCards === 'expand') {
+            (this.state.dividendConfig.etfs || []).forEach(etf => this.expandedEtfCodes.add(etf.code));
+          } else {
+            this.expandedEtfCodes.clear();
+          }
+          this.render();
+          return;
+        }
+
         const act = e.target.closest('[data-action]');
         if (!act) return;
         this.handleAction(act.dataset.action, act);
@@ -774,6 +802,9 @@
           if (ta) this.copyText(ta.value, '已複製券商智慧單設定參數');
           break;
         }
+        case 'open-div-month-modal':
+          window.Modals.openDividendMonthModal(this, Number(el.dataset.month), el.dataset.mode || this.state.ui.calendarMode);
+          break;
         case 'open-etf-modal':
           window.Modals.openEtfModal(this, Number(el.dataset.etfIdx));
           break;
