@@ -367,7 +367,12 @@
 
     initPwa() {
       if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
-        navigator.serviceWorker.register('./sw.js').then(reg => {
+        navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then(reg => {
+          this._swReg = reg;
+          reg.update().catch(() => {});
+          document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible') reg.update().catch(() => {});
+          });
           reg.addEventListener('updatefound', () => {
             const nw = reg.installing;
             if (!nw) return;
@@ -422,6 +427,25 @@
       } else {
         this.toast('iPhone 請點 Safari 分享 →「加入主畫面」；Android 請點 Chrome 右上選單 →「安裝應用程式」', 'info');
       }
+    },
+
+    async forceRefreshApp() {
+      this.toast('🔄 正在清除舊快取並載入最新版（保留全部資料）…', 'info');
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.filter(k => k.startsWith('tw-wealth-hub-')).map(k => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const regs = await navigator.serviceWorker.getRegistrations();
+          await Promise.all(regs.map(r => r.unregister()));
+        }
+      } catch (e) {
+        console.warn('forceRefreshApp error:', e);
+      }
+      const nextUrl = new URL(location.href);
+      nextUrl.searchParams.set('_v', String(Date.now()));
+      location.replace(nextUrl.toString());
     },
 
     bindGlobalEvents() {
