@@ -119,6 +119,7 @@ window.ViewsStocks = (function () {
               const dc = E.calcDailyChange(s);
               const pd = E.calcPremiumDiscount(s);
               const ma = E.calcMaPosition(s);
+              const entry = E.calcSpiderwebEntrySignal(s, state.stockLedger);
               const priceCls = dc.cssClass;
               const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
               const chgSign = dc.change > 0 ? '+' : '';
@@ -163,10 +164,10 @@ window.ViewsStocks = (function () {
                   <div class="${dd < 0 ? 'text-down' : 'text-up'}" style="font-size:0.74rem;font-weight:700;">${dd >= 0 ? '+' : ''}${dd.toFixed(1)}%</div>
                 </td>
                 <td class="r tnum" style="white-space:nowrap;">${s.corePct}/${s.defPct}/${s.gridPct}</td>
-                <td style="min-width:170px;">
+                <td style="min-width:185px;">
                   <div style="cursor:pointer;" data-jump-stock="${esc(s.id)}" data-jump-sub="${esc(stg.targetSubTab)}">
                     <span class="badge ${sig.badgeClass}">${esc(sig.label)}</span>
-                    ${stg.phase === 'grid' ? `<span class="badge ${stg.badgeClass}" style="margin-left:2px;">${esc(stg.stageShort)}</span>` : ''}
+                    <span class="badge ${entry.badgeClass}" style="margin-left:2px;" title="${esc(entry.statusTitle)}">${esc(entry.compactLabel)}</span>
                     <div class="text-muted tnum" style="font-size:0.69rem;margin-top:3px;line-height:1.3;">${esc(stg.actionHint)}</div>
                   </div>
                 </td>
@@ -198,6 +199,9 @@ window.ViewsStocks = (function () {
         const dc = E.calcDailyChange(s);
         const pd = E.calcPremiumDiscount(s);
         const ma = E.calcMaPosition(s);
+        const entry = E.calcSpiderwebEntrySignal(s, state.stockLedger);
+        const em = entry.metrics;
+        const entryBoxCls = entry.status === 'ready' ? 'status-ok' : ((entry.status === 'near_buy' || entry.status === 'near_sell') ? 'status-near' : (entry.status === 'pause_defense' ? 'status-pause' : 'status-warn'));
         const isExpanded = expSet.has(s.id);
         const priceCls = dc.cssClass;
         const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
@@ -236,6 +240,10 @@ window.ViewsStocks = (function () {
                     ).join('')}
                   </span>
                 </div>
+              </div>
+              <div class="grid-entry-strip tnum">
+                <span class="badge ${entry.badgeClass}">${esc(entry.compactLabel)}</span>
+                <span class="text-muted">${entry.canOperate && entry.nextBuy && entry.nextSell ? `買 ${E.fmtPrice(entry.nextBuy, s.type)} · 賣 ${E.fmtPrice(entry.nextSell, s.type)} · ${em.avgStepPct.toFixed(1)}%/格` : `第1防禦 ${E.fmtPrice(em.def1Price, s.type)}`}</span>
               </div>
             ` : ''}
           </button>
@@ -287,6 +295,20 @@ window.ViewsStocks = (function () {
                 </div>
                 <div class="stage-title">${esc(stg.stageTitle)}</div>
                 <div class="stage-hint tnum">${esc(stg.actionHint)}</div>
+              </div>
+
+              <div class="grid-entry-box ${entryBoxCls}" data-jump-stock="${esc(s.id)}" data-jump-sub="spiderweb" title="點擊進入蛛網工作台調整參數">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;">
+                  <strong style="font-size:0.78rem;">🕸️ 蛛網介入時機</strong>
+                  <span class="badge ${entry.badgeClass}">${esc(entry.compactLabel)}</span>
+                </div>
+                <div class="grid-check-row">
+                  ${entry.checks.map(c => `<span class="grid-check-chip ${c.ok ? 'ok' : 'warn'}" title="${esc(c.note)}">${c.ok ? '✓' : '⚠'} ${esc(c.label)}</span>`).join('')}
+                </div>
+                <div style="font-size:0.74rem;color:var(--text-2);line-height:1.4;" class="tnum">${esc(entry.detailHint)}</div>
+                <div style="font-size:0.7rem;color:var(--text-3);margin-top:4px;" class="tnum">
+                  設定：${em.spacingMode === 'geometric' ? '等比' : '等差'} ${em.avgStepPct.toFixed(1)}%/格 · 單格 ${em.sharesPerGrid}股（建議 ${em.suggestedSharesPerGrid}股）${em.profitMode === 'keep_shares' ? ` · 留股(賣${em.sellSharesPerGrid}股)` : ''}
+                </div>
               </div>
 
               <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.76rem;margin-bottom:10px;padding:0 2px;">
@@ -432,11 +454,34 @@ window.ViewsStocks = (function () {
   // =========================================================================
   function renderSpiderweb(state, stock) {
     const E = window.Engines;
-    const m = E.calcSpiderwebMetrics(stock);
+    const entry = E.calcSpiderwebEntrySignal(stock, state.stockLedger);
+    const m = entry.metrics;
     const g = stock.grid;
+    const tiers = E.getTierShares(stock);
+    const entryBoxCls = entry.status === 'ready' ? 'status-ok' : ((entry.status === 'near_buy' || entry.status === 'near_sell') ? 'status-near' : (entry.status === 'pause_defense' ? 'status-pause' : 'status-warn'));
 
     return `
       ${renderStockSelector(state, stock)}
+
+      <!-- Spiderweb Entry Timing 4-Filter Diagnosis Card -->
+      <section class="card" style="padding:12px 14px;">
+        <div class="grid-entry-box ${entryBoxCls}" style="margin-bottom:0;cursor:default;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+            <div>
+              <strong style="font-size:0.88rem;">${esc(entry.statusTitle)}</strong>
+              <div class="text-muted tnum" style="font-size:0.74rem;margin-top:2px;">蛛網艙 (${stock.gridPct}%) 共 ${tiers.grid.toLocaleString()} 股｜建議單格 <strong>${m.suggestedSharesPerGrid.toLocaleString()} 股</strong>（${m.suggestedSharesPerGrid >= 1000 && m.suggestedSharesPerGrid % 1000 === 0 ? `${m.suggestedSharesPerGrid / 1000}張` : '零股'}）</div>
+            </div>
+            <div class="btn-row">
+              <span class="badge ${entry.badgeClass}">${esc(entry.compactLabel)}</span>
+              <button type="button" class="btn btn-sm btn-primary" data-action="smart-alloc" data-stock-id="${esc(stock.id)}">✨ 套用智慧建議</button>
+            </div>
+          </div>
+          <div class="grid-check-row" style="margin:8px 0 6px;">
+            ${entry.checks.map(c => `<span class="grid-check-chip ${c.ok ? 'ok' : 'warn'}">${c.ok ? '✓' : '⚠'} ${esc(c.label)}：${esc(c.note)}</span>`).join('')}
+          </div>
+          <div style="font-size:0.77rem;color:var(--text-2);" class="tnum">${esc(entry.detailHint)}</div>
+        </div>
+      </section>
 
       ${m.hitMinFee ? `
         <div class="callout danger">
@@ -456,7 +501,7 @@ window.ViewsStocks = (function () {
         <section class="card">
           <div class="card-head">
             <h2 class="card-title">🕸️ 蛛網參數與摩擦精算</h2>
-            <span class="badge">${m.isOddLot ? '盤中零股' : '整股交易'}</span>
+            <span class="badge">${m.spacingMode === 'geometric' ? '等比(%)' : '等差(元)'} · ${m.isOddLot ? '盤中零股' : '整股交易'}</span>
           </div>
           <div class="field-grid">
             <div class="field">
@@ -472,8 +517,22 @@ window.ViewsStocks = (function () {
               <input type="number" min="2" max="30" step="1" class="editable" value="${g.count}" data-grid-input="${esc(stock.id)}" data-field="count" />
             </div>
             <div class="field">
-              <label>單格股數 (${m.isOddLot ? '零股' : `${g.sharesPerGrid / 1000}張`})</label>
+              <label>單格股數（建議 ${m.suggestedSharesPerGrid}股）</label>
               <input type="number" min="1" step="50" class="editable" value="${g.sharesPerGrid}" data-grid-input="${esc(stock.id)}" data-field="sharesPerGrid" />
+            </div>
+            <div class="field">
+              <label>網格間距模式</label>
+              <select class="editable" data-grid-input="${esc(stock.id)}" data-field="spacingMode">
+                <option value="arithmetic" ${m.spacingMode === 'arithmetic' ? 'selected' : ''}>等差網格（固定元數）</option>
+                <option value="geometric" ${m.spacingMode === 'geometric' ? 'selected' : ''}>等比網格（固定百分比 %）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>獲利處理模式</label>
+              <select class="editable" data-grid-input="${esc(stock.id)}" data-field="profitMode">
+                <option value="cash" ${m.profitMode === 'cash' ? 'selected' : ''}>留錢（買賣同股數落袋）</option>
+                <option value="keep_shares" ${m.profitMode === 'keep_shares' ? 'selected' : ''}>留股不留錢（利潤轉核心股）</option>
+              </select>
             </div>
             <div class="field">
               <label>手續費折數 (如 0.28)</label>
@@ -489,10 +548,18 @@ window.ViewsStocks = (function () {
           </div>
 
           <div class="m-kv-grid" style="margin-top:14px;">
-            <div><div class="m-kv-lbl">有效格數 / 均距</div><div class="m-kv-val">${m.effectiveGrids} 格 / ${m.avgStep.toFixed(2)}</div></div>
+            <div><div class="m-kv-lbl">有效格數 / 均距</div><div class="m-kv-val">${m.effectiveGrids} 格 / ${m.avgStep.toFixed(2)} (${m.avgStepPct.toFixed(2)}%)</div></div>
             <div><div class="m-kv-lbl">單格委託金額</div><div class="m-kv-val">${fmtNT(m.orderAmt)}</div></div>
             <div><div class="m-kv-lbl">單趟摩擦成本</div><div class="m-kv-val text-warn">NT$${m.totalFriction} (買${m.buyFee}+賣${m.sellFee}+稅${m.sellTax})</div></div>
             <div><div class="m-kv-lbl">單格預估淨利</div><div class="m-kv-val ${m.netProfit > 0 ? 'text-up' : 'text-danger'}">${fmtNT(m.netProfit)} (${m.netProfitPct.toFixed(2)}%)</div></div>
+            ${m.profitMode === 'keep_shares' ? `
+              <div style="grid-column:1/-1;background:var(--brand-soft);border-radius:8px;padding:7px 9px;">
+                <div class="m-kv-lbl" style="color:var(--brand-text);">🌱 留股不留錢模式試算（防大牛市賣飛）</div>
+                <div class="m-kv-val tnum" style="font-size:0.84rem;">
+                  買入 ${m.sharesPerGrid.toLocaleString()} 股 → 賣出 ${m.sellSharesPerGrid.toLocaleString()} 股｜每趟留存 <strong class="text-ok">${m.retainedSharesPerRound > 0 ? `${m.retainedSharesPerRound} 股（約 ${fmtNT(m.retainedShareValue)}）` : `約 ${m.exactRetainedShares} 股（每 ${m.exactRetainedShares > 0 ? Math.ceil(1 / m.exactRetainedShares) : '—'} 趟多賺 1 免費股）`}</strong> 滾入核心長抱艙
+                </div>
+              </div>
+            ` : ''}
             <div style="grid-column:1/-1;"><div class="m-kv-lbl">估計買方預備現金需求</div><div class="m-kv-val">${fmtNT(m.requiredBuyCash)}</div></div>
           </div>
 
@@ -510,15 +577,17 @@ window.ViewsStocks = (function () {
             ${m.lines.map((lp, idx) => {
               const dist = ((lp - stock.price) / stock.price) * 100;
               const isSpot = Math.abs(lp - stock.price) <= E.getTwTickSize(stock.price, stock.type);
-              const cls = isSpot ? 'spot' : (lp > stock.price ? 'sell' : 'buy');
-              const tag = isSpot ? '現價基準' : (lp > stock.price ? '掛賣止盈' : '掛買低吸');
+              const isSell = !isSpot && lp > stock.price;
+              const cls = isSpot ? 'spot' : (isSell ? 'sell' : 'buy');
+              const tag = isSpot ? '現價基準' : (isSell ? '掛賣止盈' : '掛買低吸');
+              const qty = (isSell && m.profitMode === 'keep_shares') ? m.sellSharesPerGrid : m.sharesPerGrid;
               return `<div class="ladder-row ${cls}">
                 <div style="display:flex;align-items:center;gap:8px;">
                   <span class="badge">#${m.lines.length - idx}</span>
                   <strong>${tag}</strong>
                 </div>
                 <div class="tnum" style="font-weight:800;font-size:0.95rem;">${E.fmtPrice(lp, stock.type)}</div>
-                <div class="tnum text-muted" style="font-size:0.78rem;">${g.sharesPerGrid}股 (${dist >= 0 ? '+' : ''}${dist.toFixed(1)}%)</div>
+                <div class="tnum text-muted" style="font-size:0.78rem;">${qty}股 (${dist >= 0 ? '+' : ''}${dist.toFixed(1)}%)</div>
               </div>`;
             }).join('')}
           </div>

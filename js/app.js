@@ -708,7 +708,7 @@
           const s = this.state.stocks.find(x => x.id === el.dataset.gridInput);
           if (s) {
             const f = el.dataset.field;
-            s.grid[f] = Number(el.value);
+            s.grid[f] = (f === 'spacingMode' || f === 'profitMode') ? el.value : Number(el.value);
             this.saveAndRender();
           }
         } else if (el.dataset.divcfg) {

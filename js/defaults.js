@@ -342,6 +342,8 @@ window.Defaults = (function () {
         sharesPerGrid: Math.max(1, parseInt(g.sharesPerGrid, 10) || 100),
         discount: Math.max(0.05, Math.min(1, Number(g.discount) || 0.28)),
         minFee: Number.isFinite(minFeeNum) && minFeeNum >= 0 ? minFeeNum : 1,
+        spacingMode: g.spacingMode === 'geometric' ? 'geometric' : 'arithmetic',
+        profitMode: g.profitMode === 'keep_shares' ? 'keep_shares' : 'cash',
       },
       priceSource: s.priceSource || 'REF',
     };
