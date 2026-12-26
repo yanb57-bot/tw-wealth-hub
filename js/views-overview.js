@@ -101,6 +101,7 @@ window.ViewsOverview = (function () {
           </div>
           <div class="btn-row">
             <button class="btn btn-sm" style="background:rgba(255,255,255,0.16);border-color:rgba(255,255,255,0.28);color:#fff;" data-action="sync-all">🔄 立即更新行情</button>
+            <button class="btn btn-sm" style="background:rgba(255,255,255,0.16);border-color:rgba(255,255,255,0.28);color:#fff;" data-action="open-calendar-export" data-preset="all">📅 匯出日曆</button>
             <button class="btn btn-sm" style="background:rgba(255,255,255,0.16);border-color:rgba(255,255,255,0.28);color:#fff;" data-action="open-settings">⚙️ 設定與備份</button>
           </div>
         </div>

@@ -1246,7 +1246,7 @@ window.Engines = (function () {
         title: `${missingEtfExDate.length} 檔配息標的缺少最近除息日`,
         detail: `代號：${missingEtfExDate.join('、')}，建議重新同步或至配息月曆補填。`,
         targetTab: 'clash',
-        targetSub: 'etfs',
+        targetSub: 'calendar',
       });
     }
 
@@ -1283,6 +1283,315 @@ window.Engines = (function () {
     };
   }
 
+  // =========================================================================
+  // PART D: MOBILE CALENDAR (.ICS / RFC 5545) REMINDER EXPORT ENGINE
+  // =========================================================================
+
+  function formatYmdStr(y, m, d) {
+    return `${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  }
+
+  function addDaysToYmd(ymdStr, addDays) {
+    const p = parseYMD(ymdStr);
+    const dt = new Date(Date.UTC(p.y, p.m - 1, p.d + addDays));
+    return formatYmdStr(dt.getUTCFullYear(), dt.getUTCMonth() + 1, dt.getUTCDate());
+  }
+
+  function parseOptionalYmd(str) {
+    const m = String(str || '').trim().match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/);
+    if (!m) return null;
+    const y = parseInt(m[1], 10);
+    const mo = parseInt(m[2], 10);
+    const d = parseInt(m[3], 10);
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null;
+    return { y, m: mo, d, iso: formatYmdStr(y, mo, Math.min(d, daysInMonth(y, mo))) };
+  }
+
+  function collectCalendarEvents(state, options = {}) {
+    const nowParts = options.baseDate
+      ? parseYMD(options.baseDate)
+      : toTaipeiDateParts(new Date());
+    const startIso = formatYmdStr(nowParts.y, nowParts.m, nowParts.d);
+    const monthsAhead = Math.max(1, Math.min(24, parseInt(options.monthsAhead, 10) || 6));
+
+    // Inclusive window end = last day of (startMonth + monthsAhead - 1)
+    const endTotalM = nowParts.y * 12 + (nowParts.m - 1) + (monthsAhead - 1);
+    const endY = Math.floor(endTotalM / 12);
+    const endM = (endTotalM % 12) + 1;
+    const endIso = formatYmdStr(endY, endM, daysInMonth(endY, endM));
+
+    const includeExDiv = options.includeExDiv !== false;
+    const includePayDiv = options.includePayDiv !== false;
+    const includeEstimatedDivs = options.includeEstimatedDivs !== false;
+    const includeLoanPay = options.includeLoanPay !== false;
+    const includeGraceEnd = options.includeGraceEnd !== false;
+
+    const events = [];
+    const seenUids = new Set();
+    const pushEvent = ev => {
+      if (!ev || !ev.date || ev.date < startIso || ev.date > endIso) return;
+      if (seenUids.has(ev.uid)) return;
+      seenUids.add(ev.uid);
+      events.push(ev);
+    };
+
+    // 1. Dividend Ex-Dates & Pay-Dates (from ETF dividend calendar + Stock holdings)
+    const etfs = state?.dividendConfig?.etfs || [];
+    const stocks = state?.stocks || [];
+    const stockByCode = new Map();
+    stocks.forEach(s => { if (s.code) stockByCode.set(s.code, s); });
+
+    // Track announced months per code to avoid duplicating with estimated dates
+    const announcedExYm = new Set();
+    const announcedPayYm = new Set();
+
+    etfs.forEach(e => {
+      const lots = Number(e.lots) || 0;
+      const div = Number(e.divPerShare) || 0;
+      const isPostTarget = e.code === state?.dividendConfig?.postSwapTargetCode;
+      if (lots <= 0 && !isPostTarget) return;
+      const estAmt = Math.round(lots * 1000 * div);
+      const amtNote = estAmt > 0 ? `預估配息 NT$${estAmt.toLocaleString()}（${lots} 張 × 每股 ${div} 元）` : `每股預估配息 ${div} 元`;
+
+      const exP = parseOptionalYmd(e.lastExDate);
+      if (includeExDiv && exP && exP.iso >= startIso && exP.iso <= endIso) {
+        announcedExYm.add(`${e.code}-${exP.y}-${exP.m}`);
+        pushEvent({
+          uid: `exdiv-${e.code}-${exP.iso.replace(/-/g, '')}@tw-wealth-hub`,
+          date: exP.iso,
+          category: 'ex_div',
+          title: `📅 [除息日] ${e.code} ${e.name}`,
+          description: `${amtNote}\n提醒：若要參與本次配息，最遲須於除息日前一個交易日收盤前買進持有；長效條件單／蛛網單除息日會被券商取消，請記得依還原高點 H' 重掛。`,
+          amount: estAmt,
+          estimated: false,
+        });
+      }
+
+      const payP = parseOptionalYmd(e.lastPayDate);
+      if (includePayDiv && payP && payP.iso >= startIso && payP.iso <= endIso) {
+        announcedPayYm.add(`${e.code}-${payP.y}-${payP.m}`);
+        pushEvent({
+          uid: `paydiv-${e.code}-${payP.iso.replace(/-/g, '')}@tw-wealth-hub`,
+          date: payP.iso,
+          category: 'pay_div',
+          title: `💰 [配息入帳] ${e.code} ${e.name}${estAmt > 0 ? ` 約 NT$${estAmt.toLocaleString()}` : ''}`,
+          description: `${amtNote}\n提醒：配息入帳後可至「實戰帳本」記帳，並確認是否覆蓋本月貸款扣款。`,
+          amount: estAmt,
+          estimated: false,
+        });
+      }
+
+      // Project recurring upcoming ETF payout / ex-dividend months within window
+      if (includeEstimatedDivs && Array.isArray(e.months) && e.months.length > 0 && div > 0) {
+        const payDayHint = payP ? payP.d : 15;
+        const exDayHint = exP ? exP.d : 16;
+        // Typical Taiwan ETF: ex-div happens ~1 month before pay month (unless ex and pay are in same month)
+        const exInPrevMonth = exP && payP ? (exP.m !== payP.m) : true;
+
+        for (let i = 0; i < monthsAhead; i++) {
+          const tm = nowParts.y * 12 + (nowParts.m - 1) + i;
+          const y = Math.floor(tm / 12);
+          const m = (tm % 12) + 1;
+          if (!e.months.includes(m)) continue;
+
+          if (includePayDiv && !announcedPayYm.has(`${e.code}-${y}-${m}`)) {
+            const pDay = Math.min(payDayHint, daysInMonth(y, m));
+            const pIso = formatYmdStr(y, m, pDay);
+            pushEvent({
+              uid: `paydiv-est-${e.code}-${y}${String(m).padStart(2, '0')}@tw-wealth-hub`,
+              date: pIso,
+              category: 'pay_div',
+              title: `💰 [配息入帳·預估] ${e.code} ${e.name}${estAmt > 0 ? ` 約 NT$${estAmt.toLocaleString()}` : ''}`,
+              description: `${amtNote}\n（依歷史配息週期預估，實際發放日以投信公告為準）`,
+              amount: estAmt,
+              estimated: true,
+            });
+          }
+
+          if (includeExDiv) {
+            const exTm = exInPrevMonth ? tm - 1 : tm;
+            const exY = Math.floor(exTm / 12);
+            const exM = (exTm % 12) + 1;
+            if (!announcedExYm.has(`${e.code}-${exY}-${exM}`)) {
+              const eDay = Math.min(exDayHint, daysInMonth(exY, exM));
+              const eIso = formatYmdStr(exY, exM, eDay);
+              pushEvent({
+                uid: `exdiv-est-${e.code}-${exY}${String(exM).padStart(2, '0')}@tw-wealth-hub`,
+                date: eIso,
+                category: 'ex_div',
+                title: `📅 [除息日·預估] ${e.code} ${e.name}`,
+                description: `${amtNote}\n（依歷史配息月份推估，實際除息日以證交所／投信公告為準）`,
+                amount: estAmt,
+                estimated: true,
+              });
+            }
+          }
+        }
+      }
+    });
+
+    // Also include Stock War Room holdings with explicit upcoming exDate (if not already covered by ETFs)
+    if (includeExDiv) {
+      stocks.forEach(s => {
+        const exP = parseOptionalYmd(s.exDate);
+        if (!exP || exP.iso < startIso || exP.iso > endIso) return;
+        if (announcedExYm.has(`${s.code}-${exP.y}-${exP.m}`)) return;
+        const estAmt = Math.round((Number(s.shares) || 0) * (Number(s.div) || 0));
+        pushEvent({
+          uid: `exdiv-stk-${s.code}-${exP.iso.replace(/-/g, '')}@tw-wealth-hub`,
+          date: exP.iso,
+          category: 'ex_div',
+          title: `📅 [除息日] ${s.code} ${s.name}`,
+          description: `持股 ${(Number(s.shares) || 0).toLocaleString()} 股｜每股股利 ${Number(s.div) || 0} 元${estAmt > 0 ? `（預估 NT$${estAmt.toLocaleString()}）` : ''}\n除息後請記得依還原高點 H' 檢視防禦線與蛛網掛單。`,
+          amount: estAmt,
+          estimated: false,
+        });
+      });
+    }
+
+    // 2. Loan Monthly Payment Dates & Grace Period End Alerts
+    if (includeLoanPay || includeGraceEnd) {
+      const rateAdj = getRateAdjustments(state?.loanParams || {}, state?.cbcRecords || []);
+      const loans = (state?.loans || []).filter(l => l.enabled && Number(l.amount) > 0);
+
+      for (let i = 0; i < monthsAhead; i++) {
+        const tm = nowParts.y * 12 + (nowParts.m - 1) + i;
+        const y = Math.floor(tm / 12);
+        const m = (tm % 12) + 1;
+
+        loans.forEach(l => {
+          const res = computeLoanPaymentForMonth(l, y, m, rateAdj.totalFloatAdjPct);
+          if (!(res.pay > 0)) return;
+          const payDay = Math.max(1, Math.min(31, parseInt(l.payDay, 10) || 15));
+          const d = Math.min(payDay, daysInMonth(y, m));
+          const iso = formatYmdStr(y, m, d);
+          const statusZh = res.status === 'grace' ? '寬限期繳息' : (res.status === 'revolving' ? '理財型繳息' : '本息攤還');
+
+          if (includeGraceEnd && res.graceEndedThisMonth) {
+            pushEvent({
+              uid: `grace-end-${l.id}-${y}${String(m).padStart(2, '0')}@tw-wealth-hub`,
+              date: iso,
+              category: 'grace_end',
+              title: `⚠️ [寬限期滿] ${l.id} ${l.name} 開始本息攤還 NT$${res.pay.toLocaleString()}`,
+              description: `本月起 ${l.id} ${l.name} 寬限期結束，正式進入本息攤還，每月扣款金額調整為約 NT$${res.pay.toLocaleString()}，請提前確認帳戶餘額與配息覆蓋率。`,
+              amount: res.pay,
+              estimated: false,
+            });
+          }
+
+          if (includeLoanPay) {
+            pushEvent({
+              uid: `loan-pay-${l.id}-${y}${String(m).padStart(2, '0')}@tw-wealth-hub`,
+              date: iso,
+              category: 'loan_pay',
+              title: `🏦 [貸款扣款] ${l.id} ${l.name} NT$${res.pay.toLocaleString()}`,
+              description: `類型：${l.type}（${statusZh}）\n預估扣款金額：NT$${res.pay.toLocaleString()}\n提醒：請確認約定扣款帳戶餘額充足，扣款後可於「實戰帳本」標記已扣款。`,
+              amount: res.pay,
+              estimated: false,
+            });
+          }
+        });
+      }
+    }
+
+    const catOrder = { grace_end: 1, loan_pay: 2, ex_div: 3, pay_div: 4 };
+    events.sort((a, b) => a.date.localeCompare(b.date) || (catOrder[a.category] || 9) - (catOrder[b.category] || 9) || a.uid.localeCompare(b.uid));
+    return events;
+  }
+
+  function escapeIcsText(str) {
+    return String(str || '')
+      .replace(/\\/g, '\\\\')
+      .replace(/\r\n|\r|\n/g, '\\n')
+      .replace(/;/g, '\\;')
+      .replace(/,/g, '\\,');
+  }
+
+  function utf8ByteLength(ch) {
+    const code = ch.codePointAt(0);
+    if (code <= 0x7f) return 1;
+    if (code <= 0x7ff) return 2;
+    if (code <= 0xffff) return 3;
+    return 4;
+  }
+
+  function foldIcsLine(line) {
+    // RFC 5545 Section 3.1: fold lines to <= 75 UTF-8 octets without splitting multi-byte chars
+    const out = [];
+    let cur = '';
+    let curBytes = 0;
+    const maxFirst = 75;
+    const maxCont = 74; // leading space takes 1 octet
+    let limit = maxFirst;
+    for (const ch of String(line)) {
+      const b = utf8ByteLength(ch);
+      if (curBytes + b > limit && cur.length > 0) {
+        out.push(cur);
+        cur = ' ' + ch;
+        curBytes = 1 + b;
+        limit = maxCont + 1;
+      } else {
+        cur += ch;
+        curBytes += b;
+      }
+    }
+    if (cur.length > 0) out.push(cur);
+    return out.join('\r\n');
+  }
+
+  function buildAlarmTrigger(remindDaysBefore) {
+    const days = parseInt(remindDaysBefore, 10);
+    if (!Number.isFinite(days) || days < 0) return null;
+    // All-day event starts at 00:00 local time; fire politely at 09:00 AM!
+    if (days === 0) return 'PT9H';
+    if (days === 1) return '-PT15H';
+    return `-P${days - 1}DT15H`;
+  }
+
+  function generateIcsCalendar(events, options = {}) {
+    const calName = options.calName || '台股戰情 × 貸款配息提醒';
+    const trigger = buildAlarmTrigger(options.remindDaysBefore !== undefined ? options.remindDaysBefore : 1);
+    const now = options.nowUtc instanceof Date ? options.nowUtc : new Date();
+    const dtstamp = now.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}Z$/, 'Z');
+
+    const lines = [
+      'BEGIN:VCALENDAR',
+      'VERSION:2.0',
+      'PRODID:-//TW Wealth Hub//Stock & Loan Reminder//ZH-TW',
+      'CALSCALE:GREGORIAN',
+      'METHOD:PUBLISH',
+      `X-WR-CALNAME:${escapeIcsText(calName)}`,
+      'X-WR-TIMEZONE:Asia/Taipei',
+    ];
+
+    (events || []).forEach(ev => {
+      const dtStart = String(ev.date || '').replace(/-/g, '');
+      const dtEnd = addDaysToYmd(ev.date, 1).replace(/-/g, '');
+      if (!/^\d{8}$/.test(dtStart)) return;
+
+      lines.push('BEGIN:VEVENT');
+      lines.push(`UID:${ev.uid}`);
+      lines.push(`DTSTAMP:${dtstamp}`);
+      lines.push(`DTSTART;VALUE=DATE:${dtStart}`);
+      lines.push(`DTEND;VALUE=DATE:${dtEnd}`);
+      lines.push(`SUMMARY:${escapeIcsText(ev.title)}`);
+      if (ev.description) {
+        lines.push(`DESCRIPTION:${escapeIcsText(ev.description)}`);
+      }
+      if (trigger) {
+        lines.push('BEGIN:VALARM');
+        lines.push('ACTION:DISPLAY');
+        lines.push(`DESCRIPTION:${escapeIcsText(ev.title)}`);
+        lines.push(`TRIGGER;RELATED=START:${trigger}`);
+        lines.push('END:VALARM');
+      }
+      lines.push('END:VEVENT');
+    });
+
+    lines.push('END:VCALENDAR');
+    return lines.map(foldIcsLine).join('\r\n') + '\r\n';
+  }
+
   return {
     // Stock
     getTwTickSize,
@@ -1315,5 +1624,8 @@ window.Engines = (function () {
     computeRefiComparison,
     // Data Health
     computeDataHealth,
+    // Mobile Calendar (.ics)
+    collectCalendarEvents,
+    generateIcsCalendar,
   };
 })();

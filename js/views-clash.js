@@ -34,6 +34,7 @@ window.ViewsClash = (function () {
         ${tabs.map(t => `<button class="subtab-btn ${active === t.id ? 'active' : ''}" data-subtab-group="clash" data-subtab="${t.id}">${t.label}</button>`).join('')}
       </div>
       <div class="btn-row">
+        <button class="btn btn-sm btn-soft" data-action="open-calendar-export" data-preset="dividends">📅 匯出除息/配息日曆 (.ics)</button>
         <button class="btn btn-sm btn-soft" data-action="sync-all-deep">🔄 更新配息行情</button>
       </div>
     </div>`;
