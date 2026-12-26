@@ -96,6 +96,85 @@ window.Engines = (function () {
     };
   }
 
+  function calcMaPosition(stock) {
+    const price = Number(stock?.price) || 0;
+    const type = stock?.type || 'ETF';
+
+    const makeLine = (key, label, shortLabel, rawVal) => {
+      const val = Number(rawVal);
+      if (!(val > 0) || !(price > 0)) {
+        return { key, label, shortLabel, value: null, available: false, above: null, biasPct: null, arrow: '—', cssClass: 'text-muted' };
+      }
+      const biasPct = ((price - val) / val) * 100;
+      const above = price >= val;
+      return {
+        key,
+        label,
+        shortLabel,
+        value: val,
+        formatted: fmtPrice(val, type),
+        available: true,
+        above,
+        biasPct: Number(biasPct.toFixed(1)),
+        arrow: above ? '▲' : '▼',
+        cssClass: above ? 'text-up' : 'text-down',
+      };
+    };
+
+    const m20 = makeLine('ma20', '月線(20MA)', '月', stock?.ma20);
+    const m60 = makeLine('ma60', '季線(60MA)', '季', stock?.ma60);
+    const m240 = makeLine('ma240', '年線(240MA)', '年', stock?.ma240);
+    const lines = [m20, m60, m240];
+    const avail = lines.filter(l => l.available);
+    const aboveCount = avail.filter(l => l.above).length;
+
+    let stance = '⏳ 均線資料待同步';
+    let badgeClass = '';
+
+    if (avail.length === 0) {
+      stance = '⏳ 均線資料待同步';
+      badgeClass = '';
+    } else if (m20.available && m60.available && m240.available) {
+      if (m20.above && m60.above && m240.above) {
+        if (m20.value >= m60.value && m60.value >= m240.value) {
+          stance = '🔥 多頭排列・三線之上';
+        } else {
+          stance = '📈 強勢站上月季年線';
+        }
+        badgeClass = 'badge-up';
+      } else if (!m20.above && m60.above && m240.above) {
+        stance = '🟡 跌破月線・守季年線';
+        badgeClass = 'badge-warn';
+      } else if (!m20.above && !m60.above && m240.above) {
+        stance = '🟠 破月季線・回測年線';
+        badgeClass = 'badge-warn';
+      } else if (m20.above && (!m60.above || !m240.above)) {
+        stance = '🔄 站回月線・反彈修復';
+        badgeClass = 'badge-brand';
+      } else {
+        stance = '🛡️ 三線之下・長線低檔';
+        badgeClass = 'badge-down';
+      }
+    } else {
+      // Partial history (e.g. ETF listed < 1 year)
+      if (aboveCount === avail.length) {
+        stance = `📈 站上均線 (${aboveCount}/${avail.length})`;
+        badgeClass = 'badge-up';
+      } else if (aboveCount === 0) {
+        stance = `🛡️ 均線下方 (${aboveCount}/${avail.length})`;
+        badgeClass = 'badge-down';
+      } else if (m20.available && m20.above) {
+        stance = '🔄 站回月線・整理修復';
+        badgeClass = 'badge-brand';
+      } else {
+        stance = '🟡 破月線・回測支撐';
+        badgeClass = 'badge-warn';
+      }
+    }
+
+    return { m20, m60, m240, lines, availableCount: avail.length, aboveCount, stance, badgeClass };
+  }
+
   function getTierShares(stock) {
     const total = Math.max(0, Number(stock.shares) || 0);
     const core = Math.round((total * (Number(stock.corePct) || 0)) / 100);
@@ -2218,6 +2297,7 @@ window.Engines = (function () {
     getDrawdownPct,
     calcDailyChange,
     calcPremiumDiscount,
+    calcMaPosition,
     getTierShares,
     getDefenseTranches,
     getReentryPaths,

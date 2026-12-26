@@ -611,6 +611,40 @@ test('computeRebalancePlan detects drift beyond threshold and blocks buying high
   assert.equal(plan.highPremiumEtfs[0].code, '0050');
 });
 
+// =========================================================================
+// 12. Moving Average Position (20MA Monthly / 60MA Quarterly / 240MA Yearly)
+// =========================================================================
+test('calcMaPosition classifies bull alignment, partial pullbacks, bear zone, and newly listed ETFs', () => {
+  // 1. Bullish alignment above all 3 MAs
+  const bull = E.calcMaPosition({ type: 'ETF', price: 100, ma20: 96, ma60: 92, ma240: 80 });
+  assert.equal(bull.aboveCount, 3);
+  assert.equal(bull.m20.above, true);
+  assert.equal(bull.m60.above, true);
+  assert.equal(bull.m240.above, true);
+  assert.ok(bull.stance.includes('多頭排列'));
+
+  // 2. Below 20MA & 60MA, holding 240MA yearly line
+  const holdYear = E.calcMaPosition({ type: 'STOCK', price: 2120, ma20: 2150, ma60: 2200, ma240: 1850 });
+  assert.equal(holdYear.aboveCount, 1);
+  assert.equal(holdYear.m20.above, false);
+  assert.equal(holdYear.m60.above, false);
+  assert.equal(holdYear.m240.above, true);
+  assert.ok(holdYear.stance.includes('回測年線'));
+
+  // 3. Below all 3 MAs
+  const bear = E.calcMaPosition({ type: 'ETF', price: 20, ma20: 22, ma60: 24, ma240: 25 });
+  assert.equal(bear.aboveCount, 0);
+  assert.ok(bear.stance.includes('三線之下'));
+
+  // 4. Newly listed ETF without 240MA yet
+  const partial = E.calcMaPosition({ type: 'ETF', price: 11.05, ma20: 10.66, ma60: 10.50, ma240: null });
+  assert.equal(partial.availableCount, 2);
+  assert.equal(partial.aboveCount, 2);
+  assert.equal(partial.m240.available, false);
+  assert.ok(partial.stance.includes('站上均線'));
+});
+
+
 
 
 

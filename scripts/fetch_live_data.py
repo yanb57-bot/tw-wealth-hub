@@ -215,10 +215,10 @@ def fetch_twse_upcoming_dividends():
 
 
 def fetch_yahoo_symbol(code, market):
-    """Fetch Yahoo v8 1y daily chart for accurate 60-day 3M high, 20MA, dividends, splits."""
+    """Fetch Yahoo v8 2y daily chart for accurate 60-day 3M high, 20MA/60MA/240MA, dividends, splits."""
     suffixes = [".TWO", ".TW"] if market == "上櫃" else [".TW", ".TWO"]
     for sfx in suffixes:
-        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(code + sfx)}?range=1y&interval=1d&events=div,split"
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(code + sfx)}?range=2y&interval=1d&events=div,split"
         try:
             d = http_get_json(url, timeout=8)
             res = (d.get("chart") or {}).get("result")
@@ -281,11 +281,13 @@ def fetch_yahoo_symbol(code, market):
                 adj_highs.append(v)
 
             price = parse_float(meta.get("regularMarketPrice")) or (adj_closes[-1] if adj_closes else None)
-            prev_close = parse_float(meta.get("chartPreviousClose")) or (adj_closes[-2] if len(adj_closes) >= 2 else price)
+            prev_close = (adj_closes[-2] if len(adj_closes) >= 2 else None) or parse_float(meta.get("previousClose")) or parse_float(meta.get("chartPreviousClose")) or price
             ma20 = round(sum(adj_closes[-20:]) / len(adj_closes[-20:]), 4) if adj_closes else price
+            ma60 = round(sum(adj_closes[-60:]) / len(adj_closes[-60:]), 4) if len(adj_closes) >= 40 else None
+            ma240 = round(sum(adj_closes[-240:]) / len(adj_closes[-240:]), 4) if len(adj_closes) >= 180 else None
             # Strict 60-trading-day (~3-month) high
             high3m = round(max(adj_highs[-60:]), 4) if adj_highs else price
-            high1y = round(max(adj_highs), 4) if adj_highs else high3m
+            high1y = round(max(adj_highs[-240:]), 4) if adj_highs else high3m
 
             # Dividends
             divs = []
@@ -302,6 +304,8 @@ def fetch_yahoo_symbol(code, market):
                 "price": round(price, 4) if price else None,
                 "prevClose": round(prev_close, 4) if prev_close else None,
                 "ma20": ma20,
+                "ma60": ma60,
+                "ma240": ma240,
                 "high3m": high3m,
                 "high1y": high1y,
                 "market": "上櫃" if sfx == ".TWO" else "上市",
@@ -876,6 +880,8 @@ def main():
         name = (mis["name"] if mis and mis.get("name") else None) or (q[0] if q else None) or (yh["enName"] if yh else code)
         final_mkt = (mis["market"] if mis else None) or (q[1] if q else None) or (yh["market"] if yh else "上市")
         ma20 = (yh["ma20"] if yh and yh.get("ma20") else None) or price
+        ma60 = yh["ma60"] if yh and yh.get("ma60") else None
+        ma240 = yh["ma240"] if yh and yh.get("ma240") else None
         high3m = (yh["high3m"] if yh and yh.get("high3m") else None) or price
         if price and high3m and price > high3m:
             high3m = price
@@ -898,6 +904,8 @@ def main():
             "price": round(price, 4) if price else None,
             "prevClose": round(prev_close, 4) if prev_close else None,
             "ma20": round(ma20, 4) if ma20 else None,
+            "ma60": round(ma60, 4) if ma60 else None,
+            "ma240": round(ma240, 4) if ma240 else None,
             "high3m": round(high3m, 4) if high3m else None,
             "nav": nav_val,
             "premiumDiscountPct": prem_pct,

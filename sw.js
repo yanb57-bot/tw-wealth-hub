@@ -1,4 +1,4 @@
-const CACHE_NAME = 'tw-wealth-hub-v1-11';
+const CACHE_NAME = 'tw-wealth-hub-v1-12';
 const APP_SHELL = [
   './',
   './index.html',

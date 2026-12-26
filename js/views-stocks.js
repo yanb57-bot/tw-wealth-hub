@@ -116,6 +116,7 @@ window.ViewsStocks = (function () {
               const stg = E.getStockStage(s, state.stockLedger);
               const dc = E.calcDailyChange(s);
               const pd = E.calcPremiumDiscount(s);
+              const ma = E.calcMaPosition(s);
               const priceCls = dc.cssClass;
               const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
               const chgSign = dc.change > 0 ? '+' : '';
@@ -129,6 +130,12 @@ window.ViewsStocks = (function () {
                     ${pd ? `<span class="badge ${pd.badgeClass}" title="即時預估淨值 ${pd.nav ? pd.nav.toFixed(2) : '—'}${pd.navTime ? ` (${pd.navTime})` : ''}">${esc(pd.label)}</span>` : ''}
                   </div>
                   <div class="text-muted tnum" style="font-size:0.74rem;">${fmtNT(u.marketValue)} · ${esc(s.market)}${pd && pd.nav ? ` · 淨值 ${pd.nav.toFixed(2)}` : ''}</div>
+                  <div class="ma-inline-row tnum" title="${esc(ma.stance)}">
+                    ${ma.lines.map(l => l.available
+                      ? `<span class="ma-mini ${l.above ? 'above' : 'below'}" title="${esc(l.label)} ${esc(l.formatted)} (${l.biasPct >= 0 ? '+' : ''}${l.biasPct}%)">${esc(l.shortLabel)}${l.arrow} ${esc(l.formatted)}</span>`
+                      : `<span class="ma-mini" title="${esc(l.label)} 上市未滿期無資料">${esc(l.shortLabel)}—</span>`
+                    ).join('')}
+                  </div>
                 </td>
                 <td class="r tnum">${s.shares.toLocaleString()}</td>
                 <td class="r" style="min-width:104px;">
@@ -184,6 +191,7 @@ window.ViewsStocks = (function () {
         const stg = E.getStockStage(s, state.stockLedger);
         const dc = E.calcDailyChange(s);
         const pd = E.calcPremiumDiscount(s);
+        const ma = E.calcMaPosition(s);
         const priceCls = dc.cssClass;
         const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
         const chgSign = dc.change > 0 ? '+' : '';
@@ -216,6 +224,28 @@ window.ViewsStocks = (function () {
             <div><div class="m-kv-lbl">回檔%</div><div class="m-kv-val ${dd < 0 ? 'text-down' : 'text-up'}">${dd >= 0 ? '+' : ''}${dd.toFixed(1)}%</div></div>
           </div>
 
+          <div class="ma-box">
+            <div class="ma-head">
+              <span>📐 均線位階（月／季／年線）</span>
+              <span class="badge ${ma.badgeClass}">${esc(ma.stance)}</span>
+            </div>
+            <div class="ma-grid">
+              ${ma.lines.map(l => l.available ? `
+                <div class="ma-chip ${l.above ? 'above' : 'below'}">
+                  <div class="ma-chip-lbl">${esc(l.shortLabel)}線 ${l.above ? '站上' : '跌破'}</div>
+                  <div class="ma-chip-val tnum ${l.cssClass}">${l.arrow} ${esc(l.formatted)}</div>
+                  <div class="ma-chip-bias tnum ${l.cssClass}">${l.biasPct >= 0 ? '+' : ''}${l.biasPct.toFixed(1)}%</div>
+                </div>
+              ` : `
+                <div class="ma-chip">
+                  <div class="ma-chip-lbl">${esc(l.shortLabel)}線</div>
+                  <div class="ma-chip-val tnum text-muted">—</div>
+                  <div class="ma-chip-bias text-muted">未滿期</div>
+                </div>
+              `).join('')}
+            </div>
+          </div>
+
           <div class="stage-box phase-${stg.phase}" data-jump-stock="${esc(s.id)}" data-jump-sub="${esc(stg.targetSubTab)}" title="點擊進入該標的戰術工作台">
             <div class="stage-pills">
               <span class="stage-pill ${stg.phase === 'grid' ? 'active grid' : ''}">🕸️ 蛛網</span>
@@ -227,7 +257,7 @@ window.ViewsStocks = (function () {
           </div>
 
           <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.76rem;margin-bottom:10px;padding:0 2px;">
-            <span class="text-muted tnum">20MA ${E.fmtPrice(s.ma20, s.type)} · 配息 ${s.div}${pd && pd.nav ? ` · 淨值 ${pd.nav.toFixed(2)}` : ''}</span>
+            <span class="text-muted tnum">配息 ${s.div}${pd && pd.nav ? ` · 淨值 ${pd.nav.toFixed(2)}` : ''}</span>
             <span class="tnum ${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-weight:800;">損益 ${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</span>
           </div>
           <div class="m-actions">
