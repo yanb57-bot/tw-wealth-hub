@@ -120,6 +120,13 @@ window.Modals = (function () {
             <label>分類標籤</label>
             <input type="text" id="mStkCat" class="editable" value="${esc(s.category)}" placeholder="高息防禦/科技權值" />
           </div>
+          <div class="field">
+            <label>⚖️ 再平衡資產類型</label>
+            <select id="mStkBucket" class="editable">
+              <option value="" ${!s.assetBucket ? 'selected' : ''}>自動判定 (${esc((window.Engines.ASSET_BUCKET_DEFS.find(b => b.id === window.Engines.classifyAssetBucket({ ...s, assetBucket: '' })) || {}).label || '大盤市值')})</option>
+              ${(window.Engines.ASSET_BUCKET_DEFS || []).map(b => `<option value="${esc(b.id)}" ${s.assetBucket === b.id ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}
+            </select>
+          </div>
         </div>
 
         <div class="callout" style="margin-top:12px;">
@@ -215,6 +222,7 @@ window.Modals = (function () {
             type,
             market: body.querySelector('#mStkMarket').value,
             category: body.querySelector('#mStkCat').value.trim() || type,
+            assetBucket: body.querySelector('#mStkBucket').value,
             shares: Math.max(0, parseInt(body.querySelector('#mStkShares').value, 10) || 0),
             avgCost: Math.max(0, Number(body.querySelector('#mStkAvgCost').value) || 0),
             price,

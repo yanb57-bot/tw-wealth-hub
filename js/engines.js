@@ -2283,9 +2283,26 @@ window.Engines = (function () {
   /**
    * Strategy 3: Threshold Rebalancing (±X% Drift) + ETF Real-Time Premium/Discount Safety Filter
    */
+  const ASSET_BUCKET_DEFS = [
+    { id: 'market', label: '大盤市值', color: 'var(--tier-core)' },
+    { id: 'leverage', label: '市值槓桿', color: 'var(--tier-grid)' },
+    { id: 'dividend', label: '高息防禦', color: 'var(--ok)' },
+    { id: 'growth', label: '科技成長', color: 'var(--tier-def)' },
+    { id: 'cashBond', label: '債券現金', color: 'var(--brand-accent)' },
+  ];
+  const VALID_ASSET_BUCKETS = new Set(ASSET_BUCKET_DEFS.map(d => d.id));
+
   function classifyAssetBucket(stock) {
+    const explicit = String(stock?.assetBucket || '').trim();
+    if (VALID_ASSET_BUCKETS.has(explicit)) return explicit;
     const code = String(stock?.code || '').toUpperCase();
     const text = `${stock?.category || ''} ${stock?.name || ''}`;
+    if (
+      /^(00631L|00663L|00675L|00685L|00670L|00647L|00633L|00637L|00655L|00665L|00706L|00715L|00753L|00852L|QLD|SSO|UPRO|TQQQ|SOXL)$/.test(code) ||
+      (/正2|槓桿|2X|3X|加權正|台指正/i.test(text) && !/債/i.test(text))
+    ) {
+      return 'leverage';
+    }
     if (code.endsWith('B') || /債|現金|貨幣/i.test(text)) return 'cashBond';
     if (/高息|防禦|低波|收益|股息|優息|填息/i.test(text)) return 'dividend';
     if (stock?.type === 'STOCK' || /科技|成長|半導體|AI|美股|NASDAQ|FANG|MAG7/i.test(text)) return 'growth';
@@ -2296,20 +2313,17 @@ window.Engines = (function () {
     const sc = state?.strategyConfig || {};
     const thresholdPct = Math.max(1, Math.min(25, Number(sc.rebalanceThresholdPct) || 5));
     const maxBuyPremiumPct = Math.max(0.1, Math.min(5, Number(sc.maxBuyPremiumPct) || 1.0));
-    const rawTargets = sc.rebalanceTargets || { market: 35, dividend: 25, growth: 25, cashBond: 15 };
+    const rawTargets = sc.rebalanceTargets || { market: 30, leverage: 10, dividend: 25, growth: 20, cashBond: 15 };
 
-    const defs = [
-      { id: 'market', label: '大盤市值', color: 'var(--tier-core)' },
-      { id: 'dividend', label: '高息防禦', color: 'var(--ok)' },
-      { id: 'growth', label: '科技成長', color: 'var(--tier-def)' },
-      { id: 'cashBond', label: '債券現金', color: 'var(--brand-accent)' },
-    ];
+    const defs = ASSET_BUCKET_DEFS;
 
     const targetSum = defs.reduce((acc, d) => acc + Math.max(0, Number(rawTargets[d.id]) || 0), 0) || 100;
     const cashPool = Math.max(0, Number(portSum?.ledger?.totalCashPool) || 0);
+    const extraCash = Math.max(0, Number(sc.rebalanceExtraCash) || 0);
+    const cashBondCashTotal = cashPool + extraCash;
 
-    const bucketHoldings = { market: [], dividend: [], growth: [], cashBond: [] };
-    const bucketVals = { market: 0, dividend: 0, growth: 0, cashBond: cashPool };
+    const bucketHoldings = { market: [], leverage: [], dividend: [], growth: [], cashBond: [] };
+    const bucketVals = { market: 0, leverage: 0, dividend: 0, growth: 0, cashBond: cashBondCashTotal };
 
     (state?.stocks || []).forEach(s => {
       const mv = (Number(s.price) || 0) * (Number(s.shares) || 0);
@@ -2361,14 +2375,14 @@ window.Engines = (function () {
         const estShares = pick && pick.price > 0 ? Math.min(pick.shares, Math.round(Math.abs(deltaAmt) / pick.price)) : 0;
         const filterNote = pick?.premDisc
           ? (pick.premDisc.isPremium ? `✨ 目前${pick.premDisc.label}，適合優先減碼鎖利` : `目前${pick.premDisc.label}，可分批溫和調節`)
-          : (d.id === 'cashBond' ? '現金比例偏高，可配合低配資產分批投入' : '依目標權重分批減碼鎖利');
+          : (d.id === 'cashBond' ? '現金／債券比例偏高，可配合低配資產分批投入' : '依目標權重分批減碼鎖利');
         actions.push({
           bucketId: d.id,
           bucketLabel: d.label,
           action: 'TRIM',
           amount: Math.abs(deltaAmt),
           pickCode: pick?.code || '',
-          pickName: pick?.name || (d.id === 'cashBond' ? '戰情現金池' : ''),
+          pickName: pick?.name || (d.id === 'cashBond' ? '現金部位' : ''),
           estShares,
           premDisc: pick?.premDisc || null,
           blockedByPremium: false,
@@ -2382,7 +2396,7 @@ window.Engines = (function () {
         const estShares = safePick && safePick.price > 0 ? Math.round(Math.abs(deltaAmt) / safePick.price) : 0;
         let filterNote = '權重低於門檻，可分批補齊';
         if (d.id === 'cashBond' && !safePick) {
-          filterNote = '保留配息或減碼資金回補現金池／美債防禦部位';
+          filterNote = '保留配息、減碼資金或增加持有現金／美債防禦部位';
         } else if (blockedByPremium) {
           filterNote = `⚠️ ${safePick.code} 即時${safePick.premDisc.label}（≥ +${maxBuyPremiumPct.toFixed(1)}% 警戒線），建議暫緩追價等收斂再買！`;
         } else if (safePick?.premDisc?.isDiscount) {
@@ -2396,7 +2410,7 @@ window.Engines = (function () {
           action: 'ADD',
           amount: Math.abs(deltaAmt),
           pickCode: safePick?.code || '',
-          pickName: safePick?.name || (d.id === 'cashBond' ? '現金池 / 債券 ETF' : ''),
+          pickName: safePick?.name || (d.id === 'cashBond' ? '持有現金 / 債券 ETF' : ''),
           estShares,
           premDisc: safePick?.premDisc || null,
           blockedByPremium,
@@ -2426,9 +2440,14 @@ window.Engines = (function () {
       .map(s => ({ code: s.code, name: s.name, pd: calcPremiumDiscount(s) }))
       .filter(x => x.pd && x.pd.pct >= maxBuyPremiumPct);
 
+    const bondHoldingsVal = bucketHoldings.cashBond.reduce((a, b) => a + b.marketValue, 0);
+
     return {
       totalAssets: Math.round(totalAssets),
       cashPool: Math.round(cashPool),
+      extraCash: Math.round(extraCash),
+      cashBondCashTotal: Math.round(cashBondCashTotal),
+      bondHoldingsVal: Math.round(bondHoldingsVal),
       thresholdPct,
       maxBuyPremiumPct,
       targetSum,
@@ -2993,6 +3012,7 @@ window.Engines = (function () {
     collectCalendarEvents,
     generateIcsCalendar,
     // Safe Investment & Risk-Control Strategies
+    ASSET_BUCKET_DEFS,
     computeWaterfallAndStress,
     computeCarrySpreadDecision,
     classifyAssetBucket,

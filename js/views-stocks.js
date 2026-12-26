@@ -124,6 +124,9 @@ window.ViewsStocks = (function () {
               const trf = E.calcTotalReturnAndFill(s, state.stockLedger, matchedEtf);
               const tr = trf.totalReturn;
               const fl = trf.fill;
+              const bucketDefs = E.ASSET_BUCKET_DEFS || [];
+              const bucketId = E.classifyAssetBucket(s);
+              const bucketDef = bucketDefs.find(b => b.id === bucketId) || { id: bucketId, label: bucketId };
               const priceCls = dc.cssClass;
               const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
               const chgSign = dc.change > 0 ? '+' : '';
@@ -142,6 +145,12 @@ window.ViewsStocks = (function () {
                       ? `<span class="ma-mini ${l.above ? 'above' : 'below'}" title="${esc(l.label)} ${esc(l.formatted)} (${l.biasPct >= 0 ? '+' : ''}${l.biasPct}%)">${esc(l.shortLabel)}${l.arrow} ${esc(l.formatted)}</span>`
                       : `<span class="ma-mini" title="${esc(l.label)} 上市未滿期無資料">${esc(l.shortLabel)}—</span>`
                     ).join('')}
+                  </div>
+                  <div style="margin-top:4px;display:flex;align-items:center;gap:4px;">
+                    <span class="text-muted" style="font-size:0.68rem;">⚖️</span>
+                    <select class="editable" style="min-height:24px;padding:1px 6px;font-size:0.71rem;width:auto;" data-stock-bucket="${esc(s.id)}" title="設定此持股在再平衡中的資產類型">
+                      ${bucketDefs.map(b => `<option value="${esc(b.id)}" ${b.id === bucketId ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}
+                    </select>
                   </div>
                 </td>
                 <td class="r tnum">${s.shares.toLocaleString()}</td>
@@ -211,6 +220,9 @@ window.ViewsStocks = (function () {
         const trf = E.calcTotalReturnAndFill(s, state.stockLedger, matchedEtf);
         const tr = trf.totalReturn;
         const fl = trf.fill;
+        const bucketDefs = E.ASSET_BUCKET_DEFS || [];
+        const bucketId = E.classifyAssetBucket(s);
+        const bucketDef = bucketDefs.find(b => b.id === bucketId) || { id: bucketId, label: bucketId };
         const entryBoxCls = entry.status === 'ready' ? 'status-ok' : ((entry.status === 'near_buy' || entry.status === 'near_sell') ? 'status-near' : (entry.status === 'pause_defense' ? 'status-pause' : 'status-warn'));
         const isExpanded = expSet.has(s.id);
         const priceCls = dc.cssClass;
@@ -224,6 +236,7 @@ window.ViewsStocks = (function () {
               <div style="min-width:0;">
                 <div class="m-card-title">
                   <span>${esc(s.code)} ${esc(s.name)}</span>
+                  <span class="badge">${esc(bucketDef.label)}</span>
                   ${s.splitRatio !== 1 ? `<span class="badge badge-warn">÷${s.splitRatio}</span>` : ''}
                   ${pd ? `<span class="badge ${pd.badgeClass}">${esc(pd.label)}</span>` : ''}
                 </div>
@@ -278,6 +291,13 @@ window.ViewsStocks = (function () {
                   <div class="text-muted tnum" style="font-size:0.66rem;">高 ${E.fmtPrice(s.refHigh, s.type)}</div>
                 </div>
                 <div><div class="m-kv-lbl">回檔%</div><div class="m-kv-val ${dd < 0 ? 'text-down' : 'text-up'}">${dd >= 0 ? '+' : ''}${dd.toFixed(1)}%</div></div>
+              </div>
+
+              <div class="tr-fill-box" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;">
+                <label style="font-size:0.76rem;font-weight:700;color:var(--text-2);white-space:nowrap;">⚖️ 再平衡資產類型</label>
+                <select class="editable" style="min-height:32px;padding:3px 8px;font-size:0.8rem;max-width:170px;" data-stock-bucket="${esc(s.id)}">
+                  ${bucketDefs.map(b => `<option value="${esc(b.id)}" ${b.id === bucketId ? 'selected' : ''}>${esc(b.label)}</option>`).join('')}
+                </select>
               </div>
 
               <div class="tr-fill-box">
@@ -716,7 +736,7 @@ window.ViewsStocks = (function () {
         <div class="card-head">
           <div>
             <h2 class="card-title">⚖️ 門檻再平衡設定 ＋ ETF 折溢價安全濾網</h2>
-            <div class="card-sub">設定四大資產目標權重，偏離超過 ±${plan.thresholdPct}% 時才自動提醒「賣高補低」，買進前先過折溢價濾網防追高</div>
+            <div class="card-sub">設定五大資產目標權重（含市值槓桿與持有現金），偏離超過 ±${plan.thresholdPct}% 時自動提醒「賣高補低」，買進前先過折溢價濾網防追高</div>
           </div>
           <span class="badge ${plan.needsRebalance ? 'badge-warn' : 'badge-ok'}">${plan.needsRebalance ? `⚡ 有 ${plan.actions.length} 項偏離需調整` : '✅ 全數在安全門檻內'}</span>
         </div>
@@ -728,6 +748,10 @@ window.ViewsStocks = (function () {
               <input type="number" min="0" max="100" step="5" class="editable" value="${b.rawTarget}" data-rebalance-target="${esc(b.id)}" />
             </div>
           `).join('')}
+          <div class="field">
+            <label>💵 債券現金・持有現金金額 (NT$)</label>
+            <input type="number" min="0" step="10000" class="editable" value="${plan.extraCash}" data-strategy-input="rebalanceExtraCash" placeholder="填入額外現金併入配置" />
+          </div>
         </div>
 
         <div class="grid-2" style="margin-bottom:10px;">
@@ -744,7 +768,7 @@ window.ViewsStocks = (function () {
             </div>
           </div>
         </div>
-        ${plan.targetSum !== 100 ? `<div class="callout warn" style="margin-bottom:0;"><span>⚠️ 目前四項目標權重加總為 <strong>${plan.targetSum}%</strong>（系統已自動等比例正規化為 100%，建議手動調成加總 100% 更直覺）。</span></div>` : ''}
+        ${plan.targetSum !== 100 ? `<div class="callout warn" style="margin-bottom:0;"><span>⚠️ 目前五項目標權重加總為 <strong>${plan.targetSum}%</strong>（系統已自動等比例正規化為 100%，建議手動調成加總 100% 更直覺）。</span></div>` : ''}
       </section>
 
       ${plan.highPremiumEtfs.length ? `
@@ -761,8 +785,8 @@ window.ViewsStocks = (function () {
         <section class="card">
           <div class="card-head">
             <div>
-              <h2 class="card-title">📊 四大資產即時權重 vs. 目標權重</h2>
-              <div class="card-sub tnum">總配置資產 ${fmtNT(plan.totalAssets)}（含戰情現金池 ${fmtNT(plan.cashPool)}）</div>
+              <h2 class="card-title">📊 五大資產即時權重 vs. 目標權重</h2>
+              <div class="card-sub tnum">總配置資產 ${fmtNT(plan.totalAssets)}（戰情現金池 ${fmtNT(plan.cashPool)}${plan.extraCash > 0 ? ` ＋ 持有現金 ${fmtNT(plan.extraCash)}` : ''}）</div>
             </div>
           </div>
           <div class="m-list">
@@ -782,9 +806,19 @@ window.ViewsStocks = (function () {
                 <div class="progress-track" style="margin-bottom:6px;">
                   <div class="progress-fill" style="width:${Math.min(100, b.currentPct).toFixed(1)}%;background:${b.color};"></div>
                 </div>
-                <div class="text-muted" style="font-size:0.72rem;">
-                  包含：${b.holdings.length ? b.holdings.map(h => `${esc(h.code)}${h.premDisc ? `(${esc(h.premDisc.label)})` : ''}`).join('、') : (b.id === 'cashBond' ? '戰情現金池' : '尚無對應持股')}
-                </div>
+                ${b.id === 'cashBond' ? `
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;padding:6px 8px;border-radius:8px;background:var(--surface);border:1px solid var(--border);">
+                    <label style="font-size:0.73rem;font-weight:700;color:var(--text-2);white-space:nowrap;">💵 併入持有現金 (NT$)</label>
+                    <input type="number" min="0" step="10000" class="editable cell-input" style="max-width:140px;" value="${plan.extraCash}" data-strategy-input="rebalanceExtraCash" />
+                  </div>
+                  <div class="text-muted tnum" style="font-size:0.72rem;">
+                    組成：${b.holdings.length ? `${b.holdings.map(h => `${esc(h.code)}${h.premDisc ? `(${esc(h.premDisc.label)})` : ''}`).join('、')} (${fmtNT(plan.bondHoldingsVal)}) ＋ ` : ''}戰情現金池 ${fmtNT(plan.cashPool)}${plan.extraCash > 0 ? ` ＋ 持有現金 ${fmtNT(plan.extraCash)}` : ''}
+                  </div>
+                ` : `
+                  <div class="text-muted" style="font-size:0.72rem;">
+                    包含：${b.holdings.length ? b.holdings.map(h => `${esc(h.code)}${h.premDisc ? `(${esc(h.premDisc.label)})` : ''}`).join('、') : '尚無對應持股（可於「持股卡片」指定此類型）'}
+                  </div>
+                `}
               </div>
             `).join('')}
           </div>

@@ -870,6 +870,42 @@ test('computeDailyActionCenter aggregates prioritized actions and returns allCle
   assert.equal(nextDayRes.items.some(x => x.id === 'cbc-diff'), true);
 });
 
+test('computeRebalancePlan supports 5 asset buckets (leverage), manual assetBucket override, and extra cash in cashBond', () => {
+  // 1. Auto-detect leveraged ETF (00631L) and manual override on 0050
+  assert.equal(E.classifyAssetBucket({ code: '00631L', name: '元大台灣50正2', type: 'ETF', category: 'ETF' }), 'leverage');
+  assert.equal(E.classifyAssetBucket({ code: '0050', name: '元大台灣50', type: 'ETF', category: '大盤市值', assetBucket: 'leverage' }), 'leverage');
+  assert.equal(E.classifyAssetBucket({ code: '2330', name: '台積電', type: 'STOCK', category: '半導體', assetBucket: 'market' }), 'market');
+
+  // 2. Include rebalanceExtraCash into cashBond bucket alongside cashPool and bond ETF
+  const state = {
+    strategyConfig: {
+      rebalanceThresholdPct: 5,
+      maxBuyPremiumPct: 1.0,
+      rebalanceExtraCash: 200000,
+      rebalanceTargets: { market: 30, leverage: 10, dividend: 25, growth: 15, cashBond: 20 },
+    },
+    stocks: [
+      { id: 's1', code: '0050', name: '元大台灣50', type: 'ETF', category: '大盤市值', price: 100, shares: 3000 }, // 300k -> market (30%)
+      { id: 's2', code: '00631L', name: '元大台灣50正2', type: 'ETF', category: '槓桿', price: 200, shares: 500 }, // 100k -> leverage (10%)
+      { id: 's3', code: '00878', name: '國泰永續高股息', type: 'ETF', category: '高息防禦', price: 25, shares: 10000 }, // 250k -> dividend (25%)
+      { id: 's4', code: '2330', name: '台積電', type: 'STOCK', category: '科技', price: 1500, shares: 100 }, // 150k -> growth (15%)
+    ],
+  };
+  // cashPool = 0 + extraCash = 200k -> totalAssets = 1,000,000 -> all 5 buckets match targets exactly!
+  const plan = E.computeRebalancePlan(state, { ledger: { totalCashPool: 0 } });
+  assert.equal(plan.buckets.length, 5);
+  assert.equal(plan.totalAssets, 1000000);
+  assert.equal(plan.extraCash, 200000);
+  const lev = plan.buckets.find(b => b.id === 'leverage');
+  const cb = plan.buckets.find(b => b.id === 'cashBond');
+  assert.equal(lev.label, '市值槓桿');
+  assert.equal(lev.currentVal, 100000);
+  assert.equal(lev.currentPct, 10);
+  assert.equal(cb.currentVal, 200000);
+  assert.equal(cb.currentPct, 20);
+  assert.equal(plan.needsRebalance, false);
+});
+
 
 
 
