@@ -14,6 +14,7 @@
     lastSyncMs: 0,
     c54QueryCode: '',
     c54QueryResult: null,
+    expandedStockIds: new Set(),
 
     init() {
       this.state = this.loadState();
@@ -109,7 +110,7 @@
       // Render Active Tab View
       const mainEl = document.getElementById('appMain');
       if (tab === 'overview') mainEl.innerHTML = window.ViewsOverview.render(this.state, computed);
-      else if (tab === 'stocks') mainEl.innerHTML = window.ViewsStocks.render(this.state, computed);
+      else if (tab === 'stocks') mainEl.innerHTML = window.ViewsStocks.render(this.state, computed, this.expandedStockIds);
       else if (tab === 'clash') mainEl.innerHTML = window.ViewsClash.render(this.state, computed, { c54QueryCode: this.c54QueryCode, c54QueryResult: this.c54QueryResult });
       else if (tab === 'loans') mainEl.innerHTML = window.ViewsLoans.render(this.state, computed, this.loanUndoStack.length);
       else if (tab === 'ledger') mainEl.innerHTML = window.ViewsLedger.render(this.state, computed);
@@ -512,6 +513,26 @@
             this.state.strategyConfig[k] = v;
             this.saveAndRender();
           }
+          return;
+        }
+
+        const toggleCardBtn = e.target.closest('[data-toggle-stock-card]');
+        if (toggleCardBtn) {
+          const id = toggleCardBtn.dataset.toggleStockCard;
+          if (this.expandedStockIds.has(id)) this.expandedStockIds.delete(id);
+          else this.expandedStockIds.add(id);
+          this.render();
+          return;
+        }
+
+        const toggleAllBtn = e.target.closest('[data-toggle-all-stock-cards]');
+        if (toggleAllBtn) {
+          if (toggleAllBtn.dataset.toggleAllStockCards === 'expand') {
+            this.state.stocks.forEach(s => this.expandedStockIds.add(s.id));
+          } else {
+            this.expandedStockIds.clear();
+          }
+          this.render();
           return;
         }
 
