@@ -1823,6 +1823,391 @@ window.Engines = (function () {
     return lines.map(foldIcsLine).join('\r\n') + '\r\n';
   }
 
+  // =========================================================================
+  // PART E: SAFE INVESTMENT & RISK-CONTROL STRATEGY ENGINES
+  // =========================================================================
+
+  /**
+   * Strategy 1: Dynamic Cash Reserve Dual-Line Waterfall & Dual-Shock Stress Test
+   * - Lv.1 Survival Line (default 6 months of loan payments)
+   * - Lv.2 Safety Line (default 12 months of loan payments)
+   * - Dual-shock simulation: dividend haircut (%) + additional CBC rate hikes (steps)
+   */
+  function computeWaterfallAndStress(state, divResult, loanResult, portSum) {
+    const sc = state?.strategyConfig || {};
+    const lv1Months = Math.max(1, Math.min(24, parseInt(sc.lv1Months, 10) || 6));
+    const lv2Months = Math.max(lv1Months + 1, Math.min(36, parseInt(sc.lv2Months, 10) || 12));
+    const divHaircutPct = Math.max(0, Math.min(80, Number(sc.divHaircutPct) || 0));
+    const extraHikeSteps = Math.max(0, Math.min(12, Number(sc.extraHikeSteps) || 0));
+
+    const monthlyLoan = Math.max(0, Number(loanResult?.totals?.monthly) || 0);
+    const floatingBal = Math.max(0, Number(loanResult?.totals?.floatingBal) || 0);
+    const baseMonthlyDiv = Math.max(0, Number(loanResult?.kpiMonthlyDiv) || 0);
+
+    const backupPool = Math.max(0, Number(state?.dividendConfig?.initialPool) || 0);
+    const stockCashPool = Math.max(0, Number(portSum?.ledger?.totalCashPool) || 0);
+    const totalCashReserve = backupPool + stockCashPool;
+
+    const lv1Amt = Math.round(monthlyLoan * lv1Months);
+    const lv2Amt = Math.round(monthlyLoan * lv2Months);
+    const reserveMonths = monthlyLoan > 0 ? totalCashReserve / monthlyLoan : 99;
+
+    let zone = 'surplus';
+    let zoneLabel = '🟢 充裕安全區（達 Lv.2 水位）';
+    let badgeClass = 'badge-ok';
+    let split = { toReservePct: 0, toCorePct: 50, toOpportunityPct: 50 };
+    let ruleDesc = '水庫已達 12 個月安全水位，超額現金可紀律投入左側接回、核心艙或提前清償高利信貸。';
+
+    if (totalCashReserve < lv1Amt) {
+      zone = 'survival';
+      zoneLabel = '🔴 生存防線以下（低於 Lv.1）';
+      badgeClass = 'badge-danger';
+      split = { toReservePct: 100, toCorePct: 0, toOpportunityPct: 0 };
+      ruleDesc = `優先防禦！距離 Lv.1 生存線尚差 NT$${Math.round(lv1Amt - totalCashReserve).toLocaleString()}，建議本月配息 100% 鎖入水庫，暫停加碼與蛛網擴倉。`;
+    } else if (totalCashReserve < lv2Amt) {
+      zone = 'buffer';
+      zoneLabel = '🟡 緩衝築底區（Lv.1 ～ Lv.2）';
+      badgeClass = 'badge-warn';
+      split = { toReservePct: 50, toCorePct: 50, toOpportunityPct: 0 };
+      ruleDesc = `基本安全達標，距離 Lv.2 充裕線尚差 NT$${Math.round(lv2Amt - totalCashReserve).toLocaleString()}，建議配息採「50% 補水庫 / 50% 滾核心艙」穩健推進。`;
+    }
+
+    const monthlySurplus = Math.max(0, baseMonthlyDiv - monthlyLoan);
+    const surplusAboveLv2 = Math.max(0, totalCashReserve - lv2Amt);
+    const allocToReserve = Math.round(monthlySurplus * (split.toReservePct / 100));
+    const allocToCore = Math.round(monthlySurplus * (split.toCorePct / 100));
+    const allocToOpportunity = Math.max(0, monthlySurplus - allocToReserve - allocToCore);
+
+    // Dual-shock stress test: Dividend Haircut + Extra CBC Rate Hike
+    const stressedMonthlyDiv = Math.round(baseMonthlyDiv * (1 - divHaircutPct / 100));
+    const extraHikePct = extraHikeSteps * 0.25;
+    const extraMonthlyLoan = Math.round((floatingBal * (extraHikePct / 100)) / 12);
+    const stressedMonthlyLoan = monthlyLoan + extraMonthlyLoan;
+    const stressedNetMonthly = stressedMonthlyDiv - stressedMonthlyLoan;
+    const stressedCovPct = stressedMonthlyLoan > 0 ? (stressedMonthlyDiv / stressedMonthlyLoan) * 100 : 100;
+    const runwayMonths = stressedNetMonthly >= 0
+      ? null // null = infinite (self-sustaining)
+      : Math.floor(totalCashReserve / Math.abs(stressedNetMonthly));
+    const stressSafe = stressedNetMonthly >= 0 || runwayMonths >= lv2Months;
+
+    return {
+      lv1Months,
+      lv2Months,
+      lv1Amt,
+      lv2Amt,
+      backupPool,
+      stockCashPool,
+      totalCashReserve,
+      reserveMonths: Number(reserveMonths.toFixed(1)),
+      lv1ProgressPct: lv1Amt > 0 ? Math.min(100, (totalCashReserve / lv1Amt) * 100) : 100,
+      lv2ProgressPct: lv2Amt > 0 ? Math.min(100, (totalCashReserve / lv2Amt) * 100) : 100,
+      zone,
+      zoneLabel,
+      badgeClass,
+      split,
+      ruleDesc,
+      monthlySurplus,
+      surplusAboveLv2,
+      allocToReserve,
+      allocToCore,
+      allocToOpportunity,
+      stress: {
+        divHaircutPct,
+        extraHikeSteps,
+        extraHikePct,
+        extraMonthlyLoan,
+        stressedMonthlyDiv,
+        stressedMonthlyLoan,
+        stressedNetMonthly,
+        stressedCovPct,
+        runwayMonths,
+        stressSafe,
+      },
+    };
+  }
+
+  /**
+   * Strategy 2: Carry Spread Guardrail & Idle Cash Decision (Prepay Highest-Rate Loan vs Buy Dividend ETF)
+   */
+  function computeCarrySpreadDecision(state, divResult, loanResult, portSum) {
+    const sc = state?.strategyConfig || {};
+    const idleCash = Math.max(10000, Number(sc.idleCashAmount) || 100000);
+    const minSafeSpreadPct = Math.max(0, Math.min(10, Number(sc.minSafeSpreadPct) || 2.0));
+
+    const activeLoans = (loanResult?.items || []).filter(l => l.enabled && l.bal > 0);
+    const sortedByRate = [...activeLoans].sort((a, b) => b.effRate - a.effRate);
+    const highestLoan = sortedByRate[0] || null;
+    const weightedLoanRate = Number(loanResult?.totals?.weightedRate) || 0;
+
+    const etfs = state?.dividendConfig?.etfs || [];
+    const targetCode = sc.carryTargetEtfCode || state?.dividendConfig?.postSwapTargetCode || etfs[0]?.code || '';
+    const targetEtf = etfs.find(e => e.code === targetCode) || etfs[0] || null;
+
+    // Calculate target ETF gross yield & after-tax net yield (including 54C income tax, 8.5% credit, and 2.11% NHI)
+    const price = Number(targetEtf?.lastPrice) || 0;
+    const freq = Array.isArray(targetEtf?.months) ? targetEtf.months.length : 12;
+    const divPerShare = Number(targetEtf?.divPerShare) || 0;
+    const grossYieldPct = price > 0 && divPerShare > 0 && freq > 0
+      ? ((divPerShare * freq) / price) * 100
+      : (Number(targetEtf?.estYieldPct) || 0);
+
+    const taxRatePct = Number(state?.dividendConfig?.taxRatePct ?? 5);
+    const fallbackC54 = Number(state?.dividendConfig?.c54RatioPct ?? 50);
+    const effC54Pct = (targetEtf && targetEtf.c54Pct !== null && targetEtf.c54Pct !== undefined && Number.isFinite(Number(targetEtf.c54Pct)))
+      ? Number(targetEtf.c54Pct)
+      : fallbackC54;
+
+    // Tax drag on 54C portion: if taxRatePct > 8.5%, net tax cost = (taxRatePct - 8.5%); if <= 8.5% assume conservative 0% drag (don't over-promise refund when near 80k cap)
+    const netIncomeTaxDragRate = Math.max(0, (taxRatePct - 8.5) / 100);
+    const annualGrossDivOnCash = Math.round(idleCash * (grossYieldPct / 100));
+    const singlePayoutOnCash = freq > 0 ? annualGrossDivOnCash / freq : annualGrossDivOnCash;
+    const single54COnCash = singlePayoutOnCash * (effC54Pct / 100);
+    // Conservative check: check whether adding this cash pushes or hits single 20k NHI threshold
+    const existingDetail = (divResult?.etfTaxDetails || []).find(x => x.code === targetEtf?.code);
+    const existingSingle54C = Number(existingDetail?.single54C) || 0;
+    const hitsNhi = (existingSingle54C + single54COnCash) >= 20000;
+    const marginalNhiAnnual = hitsNhi ? Math.round(annualGrossDivOnCash * (effC54Pct / 100) * 0.0211) : 0;
+    const marginalIncomeTaxAnnual = Math.round(annualGrossDivOnCash * (effC54Pct / 100) * netIncomeTaxDragRate);
+
+    const annualNetDivOnCash = Math.max(0, annualGrossDivOnCash - marginalNhiAnnual - marginalIncomeTaxAnnual);
+    const afterTaxYieldPct = idleCash > 0 ? (annualNetDivOnCash / idleCash) * 100 : 0;
+
+    const highestRate = highestLoan ? highestLoan.effRate : 0;
+    const spreadVsHighestPct = Number((afterTaxYieldPct - highestRate).toFixed(2));
+    const spreadVsWeightedPct = Number((afterTaxYieldPct - weightedLoanRate).toFixed(2));
+
+    // Plan A: Prepay highest-rate loan (risk-free, tax-free guaranteed interest savings)
+    const prepayAnnualSave = Math.round(idleCash * (highestRate / 100));
+    const prepay3YrSave = prepayAnnualSave * 3;
+
+    // Plan B: Buy target ETF
+    const estShares = price > 0 ? Math.floor(idleCash / price) : 0;
+    const netSpreadAnnualAmt = annualNetDivOnCash - prepayAnnualSave;
+    const netSpread3YrAmt = netSpreadAnnualAmt * 3;
+
+    // Check ETF premium/discount from stocks if present
+    const matchedStock = (state?.stocks || []).find(s => s.code === targetEtf?.code);
+    const etfPremDisc = matchedStock ? calcPremiumDiscount(matchedStock) : null;
+
+    let verdict = 'balanced';
+    let verdictLabel = '⚖️ 利差尚可，可採「半還債＋半投入」平衡配置';
+    let badgeClass = 'badge-warn';
+    if (!highestLoan) {
+      verdict = 'invest';
+      verdictLabel = '✅ 目前無啟用貸款，閒置資金可依再平衡紀律配置';
+      badgeClass = 'badge-ok';
+    } else if (spreadVsHighestPct < minSafeSpreadPct) {
+      verdict = 'prepay';
+      verdictLabel = `🛡️ 建議優先償還 ${highestLoan.id}（安全利差不足 ${minSafeSpreadPct.toFixed(1)}%）`;
+      badgeClass = 'badge-danger';
+    } else if (highestRate >= 4.0) {
+      verdict = 'caution_prepay';
+      verdictLabel = `🟡 ${highestLoan.id} 利率已達 ${highestRate.toFixed(2)}%，建議至少撥 50% 優先降高利債`;
+      badgeClass = 'badge-warn';
+    } else {
+      verdict = 'invest';
+      verdictLabel = `✅ 稅後利差 +${spreadVsHighestPct.toFixed(2)}% 達安全邊際（≥ ${minSafeSpreadPct.toFixed(1)}%）`;
+      badgeClass = 'badge-ok';
+    }
+
+    return {
+      idleCash,
+      minSafeSpreadPct,
+      highestLoan,
+      weightedLoanRate: Number(weightedLoanRate.toFixed(2)),
+      targetEtf: targetEtf ? {
+        code: targetEtf.code,
+        name: targetEtf.name,
+        price,
+        freq,
+        effC54Pct,
+        grossYieldPct: Number(grossYieldPct.toFixed(2)),
+        afterTaxYieldPct: Number(afterTaxYieldPct.toFixed(2)),
+        premDisc: etfPremDisc,
+      } : null,
+      spreadVsHighestPct,
+      spreadVsWeightedPct,
+      planA: {
+        label: highestLoan ? `提前償還 ${highestLoan.id} ${highestLoan.name}` : '目前無貸款',
+        ratePct: highestRate,
+        annualSave: prepayAnnualSave,
+        threeYrSave: prepay3YrSave,
+      },
+      planB: {
+        estShares,
+        annualGrossDiv: annualGrossDivOnCash,
+        marginalNhiAnnual,
+        marginalIncomeTaxAnnual,
+        annualNetDiv: annualNetDivOnCash,
+        netSpreadAnnualAmt,
+        netSpread3YrAmt,
+      },
+      defenseCashHint: Math.max(0, Number(portSum?.ledger?.defenseCash) || 0),
+      verdict,
+      verdictLabel,
+      badgeClass,
+    };
+  }
+
+  /**
+   * Strategy 3: Threshold Rebalancing (±X% Drift) + ETF Real-Time Premium/Discount Safety Filter
+   */
+  function classifyAssetBucket(stock) {
+    const code = String(stock?.code || '').toUpperCase();
+    const text = `${stock?.category || ''} ${stock?.name || ''}`;
+    if (code.endsWith('B') || /債|現金|貨幣/i.test(text)) return 'cashBond';
+    if (/高息|防禦|低波|收益|股息|優息|填息/i.test(text)) return 'dividend';
+    if (stock?.type === 'STOCK' || /科技|成長|半導體|AI|美股|NASDAQ|FANG|MAG7/i.test(text)) return 'growth';
+    return 'market';
+  }
+
+  function computeRebalancePlan(state, portSum) {
+    const sc = state?.strategyConfig || {};
+    const thresholdPct = Math.max(1, Math.min(25, Number(sc.rebalanceThresholdPct) || 5));
+    const maxBuyPremiumPct = Math.max(0.1, Math.min(5, Number(sc.maxBuyPremiumPct) || 1.0));
+    const rawTargets = sc.rebalanceTargets || { market: 35, dividend: 25, growth: 25, cashBond: 15 };
+
+    const defs = [
+      { id: 'market', label: '大盤市值', color: 'var(--tier-core)' },
+      { id: 'dividend', label: '高息防禦', color: 'var(--ok)' },
+      { id: 'growth', label: '科技成長', color: 'var(--tier-def)' },
+      { id: 'cashBond', label: '債券現金', color: 'var(--brand-accent)' },
+    ];
+
+    const targetSum = defs.reduce((acc, d) => acc + Math.max(0, Number(rawTargets[d.id]) || 0), 0) || 100;
+    const cashPool = Math.max(0, Number(portSum?.ledger?.totalCashPool) || 0);
+
+    const bucketHoldings = { market: [], dividend: [], growth: [], cashBond: [] };
+    const bucketVals = { market: 0, dividend: 0, growth: 0, cashBond: cashPool };
+
+    (state?.stocks || []).forEach(s => {
+      const mv = (Number(s.price) || 0) * (Number(s.shares) || 0);
+      const bId = classifyAssetBucket(s);
+      bucketVals[bId] += mv;
+      bucketHoldings[bId].push({
+        id: s.id,
+        code: s.code,
+        name: s.name,
+        type: s.type,
+        price: Number(s.price) || 0,
+        shares: Number(s.shares) || 0,
+        marketValue: Math.round(mv),
+        premDisc: calcPremiumDiscount(s),
+      });
+    });
+
+    const totalAssets = Object.values(bucketVals).reduce((a, b) => a + b, 0);
+    const buckets = [];
+    const actions = [];
+
+    defs.forEach(d => {
+      const rawT = Math.max(0, Number(rawTargets[d.id]) || 0);
+      const targetPct = (rawT / targetSum) * 100;
+      const currentVal = Math.round(bucketVals[d.id]);
+      const currentPct = totalAssets > 0 ? (currentVal / totalAssets) * 100 : 0;
+      const driftPct = currentPct - targetPct;
+      const targetVal = Math.round(totalAssets * (targetPct / 100));
+      const deltaAmt = targetVal - currentVal;
+
+      let action = 'HOLD';
+      let actionLabel = '✅ 門檻內續抱';
+      let badgeClass = 'badge-ok';
+      if (driftPct >= thresholdPct) {
+        action = 'TRIM';
+        actionLabel = `🔻 超配 +${driftPct.toFixed(1)}% 建議減碼`;
+        badgeClass = 'badge-warn';
+      } else if (driftPct <= -thresholdPct) {
+        action = 'ADD';
+        actionLabel = `🟢 低配 ${driftPct.toFixed(1)}% 建議補齊`;
+        badgeClass = 'badge-brand';
+      }
+
+      const holdings = bucketHoldings[d.id];
+      if (action === 'TRIM' && Math.abs(deltaAmt) >= 1000) {
+        // Prioritize trimming holdings with highest premium % (or largest value)
+        const ranked = [...holdings].sort((a, b) => ((b.premDisc?.pct ?? -999) - (a.premDisc?.pct ?? -999)) || (b.marketValue - a.marketValue));
+        const pick = ranked[0] || null;
+        const estShares = pick && pick.price > 0 ? Math.min(pick.shares, Math.round(Math.abs(deltaAmt) / pick.price)) : 0;
+        const filterNote = pick?.premDisc
+          ? (pick.premDisc.isPremium ? `✨ 目前${pick.premDisc.label}，適合優先減碼鎖利` : `目前${pick.premDisc.label}，可分批溫和調節`)
+          : (d.id === 'cashBond' ? '現金比例偏高，可配合低配資產分批投入' : '依目標權重分批減碼鎖利');
+        actions.push({
+          bucketId: d.id,
+          bucketLabel: d.label,
+          action: 'TRIM',
+          amount: Math.abs(deltaAmt),
+          pickCode: pick?.code || '',
+          pickName: pick?.name || (d.id === 'cashBond' ? '戰情現金池' : ''),
+          estShares,
+          premDisc: pick?.premDisc || null,
+          blockedByPremium: false,
+          filterNote,
+        });
+      } else if (action === 'ADD' && Math.abs(deltaAmt) >= 1000) {
+        // Prioritize buying holdings with lowest premium / deepest discount!
+        const ranked = [...holdings].sort((a, b) => ((a.premDisc?.pct ?? 0) - (b.premDisc?.pct ?? 0)) || (a.marketValue - b.marketValue));
+        const safePick = ranked.find(h => !h.premDisc || h.premDisc.pct < maxBuyPremiumPct) || ranked[0] || null;
+        const blockedByPremium = Boolean(safePick?.premDisc && safePick.premDisc.pct >= maxBuyPremiumPct);
+        const estShares = safePick && safePick.price > 0 ? Math.round(Math.abs(deltaAmt) / safePick.price) : 0;
+        let filterNote = '權重低於門檻，可分批補齊';
+        if (d.id === 'cashBond' && !safePick) {
+          filterNote = '保留配息或減碼資金回補現金池／美債防禦部位';
+        } else if (blockedByPremium) {
+          filterNote = `⚠️ ${safePick.code} 即時${safePick.premDisc.label}（≥ +${maxBuyPremiumPct.toFixed(1)}% 警戒線），建議暫緩追價等收斂再買！`;
+        } else if (safePick?.premDisc?.isDiscount) {
+          filterNote = `✅ ${safePick.code} 目前${safePick.premDisc.label}，折溢價濾網綠燈適合分批買進`;
+        } else if (safePick?.premDisc) {
+          filterNote = `✓ ${safePick.code} 目前${safePick.premDisc.label}（在 +${maxBuyPremiumPct.toFixed(1)}% 安全範圍內）`;
+        }
+        actions.push({
+          bucketId: d.id,
+          bucketLabel: d.label,
+          action: 'ADD',
+          amount: Math.abs(deltaAmt),
+          pickCode: safePick?.code || '',
+          pickName: safePick?.name || (d.id === 'cashBond' ? '現金池 / 債券 ETF' : ''),
+          estShares,
+          premDisc: safePick?.premDisc || null,
+          blockedByPremium,
+          filterNote,
+        });
+      }
+
+      buckets.push({
+        id: d.id,
+        label: d.label,
+        color: d.color,
+        currentVal,
+        currentPct: Number(currentPct.toFixed(1)),
+        targetPct: Number(targetPct.toFixed(1)),
+        rawTarget: rawT,
+        driftPct: Number(driftPct.toFixed(1)),
+        targetVal,
+        deltaAmt,
+        action,
+        actionLabel,
+        badgeClass,
+        holdings,
+      });
+    });
+
+    const highPremiumEtfs = (state?.stocks || [])
+      .map(s => ({ code: s.code, name: s.name, pd: calcPremiumDiscount(s) }))
+      .filter(x => x.pd && x.pd.pct >= maxBuyPremiumPct);
+
+    return {
+      totalAssets: Math.round(totalAssets),
+      cashPool: Math.round(cashPool),
+      thresholdPct,
+      maxBuyPremiumPct,
+      targetSum,
+      needsRebalance: actions.length > 0,
+      buckets,
+      actions,
+      highPremiumEtfs,
+    };
+  }
+
   return {
     // Stock
     getTwTickSize,
@@ -1861,5 +2246,10 @@ window.Engines = (function () {
     // Mobile Calendar (.ics)
     collectCalendarEvents,
     generateIcsCalendar,
+    // Safe Investment & Risk-Control Strategies
+    computeWaterfallAndStress,
+    computeCarrySpreadDecision,
+    classifyAssetBucket,
+    computeRebalancePlan,
   };
 })();

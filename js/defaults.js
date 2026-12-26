@@ -114,6 +114,25 @@ window.Defaults = (function () {
         marketIndices: null,
       },
 
+      // Safe Investment & Risk-Control Strategy Config
+      strategyConfig: {
+        lv1Months: 6,
+        lv2Months: 12,
+        divHaircutPct: 20,
+        extraHikeSteps: 2,
+        idleCashAmount: 100000,
+        minSafeSpreadPct: 2.0,
+        carryTargetEtfCode: '',
+        rebalanceThresholdPct: 5,
+        maxBuyPremiumPct: 1.0,
+        rebalanceTargets: {
+          market: 35,
+          dividend: 25,
+          growth: 25,
+          cashBond: 15,
+        },
+      },
+
       // === Stock War Room (stock-v7) ===
       cashReserve: 260000,
       stocks: [
@@ -378,6 +397,14 @@ window.Defaults = (function () {
         accordions: { ...def.ui.accordions, ...((raw.ui && raw.ui.accordions) || {}) },
       },
       syncConfig: { ...def.syncConfig, ...(raw.syncConfig || {}) },
+      strategyConfig: {
+        ...def.strategyConfig,
+        ...(raw.strategyConfig || {}),
+        rebalanceTargets: {
+          ...def.strategyConfig.rebalanceTargets,
+          ...((raw.strategyConfig && raw.strategyConfig.rebalanceTargets) || {}),
+        },
+      },
       loanParams: { ...def.loanParams, ...(raw.loanParams || {}) },
       dividendConfig: {
         ...def.dividendConfig,

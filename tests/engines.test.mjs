@@ -510,5 +510,107 @@ test('getStockStage identifies grid slot, defense batches, Path A deep reentry, 
   assert.equal(E.getStockSignal({ ...baseStock, price: 97.5 }, ledgerWithDefTrim).label, '🚪 站穩20MA接回');
 });
 
+// =========================================================================
+// 11. Three Safe Investment & Risk-Control Strategy Engines
+// =========================================================================
+test('computeWaterfallAndStress determines Lv.1/Lv.2 zone and calculates dual-shock runway', () => {
+  const loanRes = {
+    totals: { monthly: 50000, floatingBal: 12000000 },
+    kpiMonthlyDiv: 60000,
+  };
+  const portSum = { ledger: { totalCashPool: 100000 } };
+
+  // Survival zone: total reserve = 200k < Lv.1 (6 * 50k = 300k) -> 100% to reserve
+  const survState = {
+    dividendConfig: { initialPool: 100000 },
+    strategyConfig: { lv1Months: 6, lv2Months: 12, divHaircutPct: 30, extraHikeSteps: 2 },
+  };
+  const rSurv = E.computeWaterfallAndStress(survState, {}, loanRes, portSum);
+  assert.equal(rSurv.zone, 'survival');
+  assert.equal(rSurv.split.toReservePct, 100);
+  assert.equal(rSurv.lv1Amt, 300000);
+  assert.equal(rSurv.lv2Amt, 600000);
+  // Stressed div = 60,000 * 0.7 = 42,000; extra loan = 12M * 0.5% / 12 = 5,000 -> 55,000; net = -13,000
+  assert.equal(rSurv.stress.stressedMonthlyDiv, 42000);
+  assert.equal(rSurv.stress.stressedMonthlyLoan, 55000);
+  assert.equal(rSurv.stress.stressedNetMonthly, -13000);
+  assert.equal(rSurv.stress.runwayMonths, Math.floor(200000 / 13000));
+
+  // Buffer zone: total reserve = 450k (between 300k and 600k) -> 50% reserve / 50% core
+  const bufState = { ...survState, dividendConfig: { initialPool: 350000 } };
+  const rBuf = E.computeWaterfallAndStress(bufState, {}, loanRes, portSum);
+  assert.equal(rBuf.zone, 'buffer');
+  assert.equal(rBuf.split.toReservePct, 50);
+  assert.equal(rBuf.split.toCorePct, 50);
+
+  // Surplus zone: total reserve = 750k >= 600k -> surplusAboveLv2 = 150k
+  const surpState = { ...survState, dividendConfig: { initialPool: 650000 } };
+  const rSurp = E.computeWaterfallAndStress(surpState, {}, loanRes, portSum);
+  assert.equal(rSurp.zone, 'surplus');
+  assert.equal(rSurp.surplusAboveLv2, 150000);
+});
+
+test('computeCarrySpreadDecision recommends prepaying high-rate loan when after-tax spread is below guardrail', () => {
+  const state = {
+    strategyConfig: { idleCashAmount: 200000, minSafeSpreadPct: 2.0, carryTargetEtfCode: '0050' },
+    dividendConfig: {
+      taxRatePct: 12,
+      c54RatioPct: 50,
+      postSwapTargetCode: '0050',
+      etfs: [
+        { code: '0050', name: '元大台灣50', lastPrice: 100, divPerShare: 2.0, months: [1, 7], c54Pct: 100 }, // 4% gross
+      ],
+    },
+    stocks: [],
+  };
+  const loanRes = {
+    totals: { weightedRate: 3.0 },
+    items: [
+      { id: 'L01', name: '房貸', enabled: true, bal: 5000000, effRate: 2.2 },
+      { id: 'L06', name: '高利信貸', enabled: true, bal: 1000000, effRate: 4.0 },
+    ],
+  };
+  const res = E.computeCarrySpreadDecision(state, { etfTaxDetails: [] }, loanRes, { ledger: { defenseCash: 50000 } });
+  assert.equal(res.highestLoan.id, 'L06');
+  assert.equal(res.planA.annualSave, 8000); // 200k * 4%
+  assert.equal(res.verdict, 'prepay'); // After-tax yield (~3.86%) - 4.0% < 2.0% guardrail
+  assert.ok(res.spreadVsHighestPct < 2.0);
+});
+
+test('computeRebalancePlan detects drift beyond threshold and blocks buying high-premium ETFs', () => {
+  const state = {
+    strategyConfig: {
+      rebalanceThresholdPct: 5,
+      maxBuyPremiumPct: 1.0,
+      rebalanceTargets: { market: 40, dividend: 30, growth: 20, cashBond: 10 },
+    },
+    stocks: [
+      // Growth heavily overweight (70% of 1M = 700k vs 20% target)
+      { id: 's1', code: '2330', name: '台積電', type: 'STOCK', category: '半導體權值', price: 1000, shares: 700 },
+      // Market underweight (10% vs 40% target), AND has high +1.5% premium -> should be flagged!
+      { id: 's2', code: '0050', name: '元大台灣50', type: 'ETF', category: '大盤市值', price: 101.5, nav: 100, shares: 1000 },
+      // Dividend underweight (10% vs 30% target), at discount -0.5% -> green-lit!
+      { id: 's3', code: '00878', name: '國泰永續高股息', type: 'ETF', category: '高息防禦', price: 24.875, nav: 25, shares: 4000 },
+    ],
+  };
+  const portSum = { ledger: { totalCashPool: 100000 } }; // cashBond = 10% (on target!)
+  const plan = E.computeRebalancePlan(state, portSum);
+  assert.equal(plan.needsRebalance, true);
+
+  const growthAct = plan.actions.find(a => a.bucketId === 'growth');
+  assert.equal(growthAct.action, 'TRIM');
+
+  const marketAct = plan.actions.find(a => a.bucketId === 'market');
+  assert.equal(marketAct.action, 'ADD');
+  assert.equal(marketAct.blockedByPremium, true); // 0050 premium +1.5% >= 1.0%!
+
+  const divAct = plan.actions.find(a => a.bucketId === 'dividend');
+  assert.equal(divAct.action, 'ADD');
+  assert.equal(divAct.blockedByPremium, false); // 00878 discount -0.5%!
+  assert.equal(plan.highPremiumEtfs.length, 1);
+  assert.equal(plan.highPremiumEtfs[0].code, '0050');
+});
+
+
 
 

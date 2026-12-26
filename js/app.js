@@ -82,7 +82,10 @@
       const loanRes = E.computeLoans(this.state, divRes);
       const clashRes = E.computeCashflowClash(this.state, divRes, loanRes);
       const dataHealth = E.computeDataHealth(this.state);
-      return { portSum, divRes, loanRes, clashRes, dataHealth };
+      const waterfall = E.computeWaterfallAndStress(this.state, divRes, loanRes, portSum);
+      const carrySpread = E.computeCarrySpreadDecision(this.state, divRes, loanRes, portSum);
+      const rebalancePlan = E.computeRebalancePlan(this.state, portSum);
+      return { portSum, divRes, loanRes, clashRes, dataHealth, waterfall, carrySpread, rebalancePlan };
     },
 
     render() {
@@ -501,6 +504,17 @@
           return;
         }
 
+        const setStratBtn = e.target.closest('[data-set-strategy]');
+        if (setStratBtn) {
+          const k = setStratBtn.dataset.setStrategy;
+          const v = Number(setStratBtn.dataset.val);
+          if (k && Number.isFinite(v)) {
+            this.state.strategyConfig[k] = v;
+            this.saveAndRender();
+          }
+          return;
+        }
+
         const act = e.target.closest('[data-action]');
         if (!act) return;
         this.handleAction(act.dataset.action, act);
@@ -514,6 +528,14 @@
           this.saveAndRender();
         } else if (el.dataset.bind === 'cashReserve') {
           this.state.cashReserve = Math.max(0, Number(el.value) || 0);
+          this.saveAndRender();
+        } else if (el.dataset.strategyInput) {
+          const k = el.dataset.strategyInput;
+          this.state.strategyConfig[k] = el.type === 'number' ? Number(el.value) : el.value;
+          this.saveAndRender();
+        } else if (el.dataset.rebalanceTarget) {
+          const bId = el.dataset.rebalanceTarget;
+          this.state.strategyConfig.rebalanceTargets[bId] = Math.max(0, Math.min(100, Number(el.value) || 0));
           this.saveAndRender();
         } else if (el.dataset.stockInline) {
           const s = this.state.stocks.find(x => x.id === el.dataset.stockInline);
