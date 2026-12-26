@@ -1034,11 +1034,15 @@ window.Modals = (function () {
 
         ${activeTab === 'backup' ? `
           <div class="callout brand">
-            <div><strong>📲 手機安裝成桌面 App (PWA)</strong><br>
+            <div><strong>📲 手機安裝成桌面 App (PWA) & 版本更新</strong><br>
               ・<strong>iPhone (Safari)</strong>：點擊下方「分享」按鈕 → 選擇「加入主畫面」即可全螢幕操作。<br>
-              ・<strong>Android (Chrome)</strong>：點擊瀏覽器右上角選單 →「安裝應用程式」或點下方安裝按鈕。
+              ・<strong>Android (Chrome)</strong>：點擊瀏覽器右上角選單 →「安裝應用程式」或點下方安裝按鈕。<br>
+              ・若畫面未即時顯示最新改版，點擊「強制載入最新版」可清掉舊快取（<strong>完整保留您的持股、貸款與帳本資料</strong>）。
             </div>
-            <button type="button" class="btn btn-sm btn-primary" id="sPwaInstallBtn">📲 觸發安裝提示</button>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-primary" id="sPwaInstallBtn">📲 觸發安裝提示</button>
+              <button type="button" class="btn btn-sm btn-soft" id="sForceRefreshBtn">🔄 強制載入最新版</button>
+            </div>
           </div>
 
           <div class="card" style="background:var(--surface-2);">
@@ -1117,6 +1121,7 @@ window.Modals = (function () {
         });
       } else if (activeTab === 'backup') {
         body.querySelector('#sPwaInstallBtn').addEventListener('click', () => app.promptPwaInstall());
+        body.querySelector('#sForceRefreshBtn')?.addEventListener('click', () => app.forceRefreshApp());
         body.querySelector('#sExpJson').addEventListener('click', () => app.exportJson());
         body.querySelector('#sExpCsv').addEventListener('click', () => app.exportCsv());
         body.querySelector('#sPrintBtn').addEventListener('click', () => { close(); setTimeout(() => window.print(), 150); });
