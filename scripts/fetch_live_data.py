@@ -556,26 +556,46 @@ def fetch_cbc_data():
     except Exception as e:
         print(f"[CBC Rates] error: {e}")
 
+    kw = re.compile(r"(理監事|重貼現率|政策利率|升息|降息|利率決議|貨幣政策|貼放利率)")
+    seen_keys = set()
     for news_url in ("https://www.cbc.gov.tw/tw/lp-357-1.html", "https://www.cbc.gov.tw/tw/lp-302-1.html"):
         if len(news) >= 6:
             break
         try:
             html = http_get(news_url, timeout=12)
-            links = re.findall(r'<a[^>]+href=["\']([^"\']+)["\'][^>]*>(.*?)</a>', html, flags=re.S | re.I)
-            kw = re.compile(r"(理監事|重貼現率|政策利率|升息|降息|利率決議|貨幣政策|貼放利率)")
-            seen_titles = {n["title"] for n in news}
-            for href, text_raw in links:
+            # Match list items containing actual press release content pages (cp-*),
+            # skipping static navigation/category links (np-*, lp-*).
+            for li_html in re.findall(r"<li[^>]*>(.*?)</li>", html, flags=re.S | re.I):
+                a_match = re.search(
+                    r'<a[^>]+href=["\']([^"\']*cp-[^"\']+)["\'][^>]*>(.*?)</a>',
+                    li_html,
+                    flags=re.S | re.I,
+                )
+                if not a_match:
+                    continue
+                href, text_raw = a_match.group(1), a_match.group(2)
                 title = re.sub(r"<[^>]+>", "", text_raw)
                 title = re.sub(r"\s+", " ", title).strip()
-                if not title or len(title) < 6 or not kw.search(title) or title in seen_titles:
+                if not title or len(title) < 6 or not kw.search(title):
                     continue
-                seen_titles.add(title)
+                pub_date = ""
+                time_match = re.search(r"<time[^>]*>([^<]+)</time>", li_html, flags=re.I)
+                if time_match:
+                    tm = re.search(r"(\d{2,4})[/年.-](\d{1,2})[/月.-](\d{1,2})", time_match.group(1).strip())
+                    if tm:
+                        pub_date = roc_to_iso(tm.group(0))
+                if not pub_date:
+                    dm = re.search(r"(\d{2,4})[/年.-](\d{1,2})[/月.-](\d{1,2})", title)
+                    pub_date = roc_to_iso(dm.group(0)) if dm else ""
+                dedup_key = (title, pub_date)
+                if dedup_key in seen_keys:
+                    continue
+                seen_keys.add(dedup_key)
                 full_url = urllib.parse.urljoin("https://www.cbc.gov.tw/tw/", href)
-                dm = re.search(r"(\d{2,4})[/年.-](\d{1,2})[/月.-](\d{1,2})", title)
                 news.append({
                     "title": title,
                     "url": full_url,
-                    "date": roc_to_iso(dm.group(0)) if dm else "",
+                    "date": pub_date,
                 })
                 if len(news) >= 6:
                     break
