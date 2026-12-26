@@ -135,7 +135,7 @@ window.ViewsOverview = (function () {
         <div class="kpi-card" style="cursor:pointer" data-jump-tab="stocks" data-jump-sub="holdings">
           <div class="kpi-lbl"><span>📈 台股戰情持股</span><span class="badge badge-brand">${state.stocks.length} 檔</span></div>
           <div class="kpi-val tnum">${fmtNT(portSum.totalVal)}</div>
-          <div class="kpi-sub">🔴防禦 ${portSum.defenseAlerts} · 🟡破線 ${portSum.ma20Alerts} · 🟣破框 ${portSum.gridBreakAlerts}</div>
+          <div class="kpi-sub">🔵接回 ${portSum.reentryAlerts || 0} · 🔴防禦 ${portSum.defenseAlerts} · 🟡破線 ${portSum.ma20Alerts} · 🟣破框 ${portSum.gridBreakAlerts}</div>
         </div>
         <div class="kpi-card" style="cursor:pointer" data-jump-tab="clash" data-jump-sub="clash">
           <div class="kpi-lbl"><span>💥 ${clashRes.year} 配息對撞</span><span class="badge ${clashRes.annualCovPct >= 100 ? 'badge-ok' : 'badge-danger'}">${clashRes.annualCovPct.toFixed(0)}%</span></div>
