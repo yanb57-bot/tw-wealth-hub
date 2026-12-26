@@ -76,8 +76,8 @@ window.ViewsStocks = (function () {
         <div class="kpi-sub">佔持股 ${totalPct(portSum.gridVal)}%</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-lbl">風險訊號燈 (${state.stocks.length}/25)</div>
-        <div class="kpi-val tnum">🔴${portSum.defenseAlerts} 🟡${portSum.ma20Alerts} 🟣${portSum.gridBreakAlerts}</div>
+        <div class="kpi-lbl">戰術訊號燈 (${state.stocks.length}/25)</div>
+        <div class="kpi-val tnum" style="font-size:1.08rem;">🔵${portSum.reentryAlerts || 0} 🔴${portSum.defenseAlerts} 🟡${portSum.ma20Alerts} 🟣${portSum.gridBreakAlerts}</div>
         <div class="kpi-sub">現金池 ${fmtNT(portSum.ledger.totalCashPool)}</div>
       </div>
     </div>`;
@@ -111,7 +111,7 @@ window.ViewsStocks = (function () {
               const u = E.calcUnrealized(s);
               const hAdj = E.calcAdjustedHigh(s);
               const dd = E.getDrawdownPct(s);
-              const sig = E.getStockSignal(s);
+              const sig = E.getStockSignal(s, state.stockLedger);
               const stg = E.getStockStage(s, state.stockLedger);
               const dc = E.calcDailyChange(s);
               const pd = E.calcPremiumDiscount(s);
@@ -155,8 +155,8 @@ window.ViewsStocks = (function () {
                 <td class="r tnum" style="white-space:nowrap;">${s.corePct}/${s.defPct}/${s.gridPct}</td>
                 <td style="min-width:170px;">
                   <div style="cursor:pointer;" data-jump-stock="${esc(s.id)}" data-jump-sub="${esc(stg.targetSubTab)}">
-                    <span class="badge ${stg.badgeClass}">${esc(stg.stageShort)}</span>
-                    <span class="badge ${sig.badgeClass}" style="margin-left:2px;">${esc(sig.label)}</span>
+                    <span class="badge ${sig.badgeClass}">${esc(sig.label)}</span>
+                    ${stg.phase === 'grid' ? `<span class="badge ${stg.badgeClass}" style="margin-left:2px;">${esc(stg.stageShort)}</span>` : ''}
                     <div class="text-muted tnum" style="font-size:0.69rem;margin-top:3px;line-height:1.3;">${esc(stg.actionHint)}</div>
                   </div>
                 </td>
@@ -179,7 +179,7 @@ window.ViewsStocks = (function () {
         const u = E.calcUnrealized(s);
         const hAdj = E.calcAdjustedHigh(s);
         const dd = E.getDrawdownPct(s);
-        const sig = E.getStockSignal(s);
+        const sig = E.getStockSignal(s, state.stockLedger);
         const stg = E.getStockStage(s, state.stockLedger);
         const dc = E.calcDailyChange(s);
         const pd = E.calcPremiumDiscount(s);
@@ -253,7 +253,7 @@ window.ViewsStocks = (function () {
     const tiers = E.getTierShares(stock);
     const tranches = E.getDefenseTranches(stock);
     const reentry = E.getReentryPaths(stock);
-    const sig = E.getStockSignal(stock);
+    const sig = E.getStockSignal(stock, state.stockLedger);
     const tick = E.getTwTickSize(stock.price, stock.type);
 
     return `

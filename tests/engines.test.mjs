@@ -489,6 +489,9 @@ test('getStockStage identifies grid slot, defense batches, Path A deep reentry, 
   assert.equal(stPathA2.phase, 'reentry');
   assert.equal(stPathA2.reentryPath, 'A2');
   assert.ok(stPathA2.stageTitle.includes('左側深跌接回'));
+  const sigPathA2 = E.getStockSignal({ ...baseStock, price: 83.5 }, []);
+  assert.equal(sigPathA2.level, 'reentry');
+  assert.equal(sigPathA2.label, '🔵 左側接回 (2/3)');
 
   // 4. Right-side reentry Path C escape hatch when ledger has prior defense trim
   const ledgerWithDefTrim = [{ code: '0050', layer: '防禦', side: '賣出', shares: 1000 }];
@@ -497,12 +500,14 @@ test('getStockStage identifies grid slot, defense batches, Path A deep reentry, 
   assert.equal(stPathC.reentryPath, 'C');
   assert.equal(stPathC.hasDefenseOut, true);
   assert.ok(stPathC.stageTitle.includes('逃生門'));
+  assert.equal(E.getStockSignal({ ...baseStock, price: 99 }, ledgerWithDefTrim).label, '🚪 逃生門接回');
 
   // 5. Right-side reentry Path B (above 20MA+1% = 96.96, below pathC 98.5) when ledger has defense trim
   const stPathB = E.getStockStage({ ...baseStock, price: 97.5 }, ledgerWithDefTrim);
   assert.equal(stPathB.phase, 'reentry');
   assert.equal(stPathB.reentryPath, 'B');
   assert.ok(stPathB.stageTitle.includes('路徑B'));
+  assert.equal(E.getStockSignal({ ...baseStock, price: 97.5 }, ledgerWithDefTrim).label, '🚪 站穩20MA接回');
 });
 
 

@@ -140,20 +140,30 @@ window.Engines = (function () {
     return { pathA, pathB, pathC };
   }
 
-  function getStockSignal(stock) {
+  function getStockSignal(stock, stockLedger) {
+    const stg = getStockStage(stock, stockLedger);
+    if (stg.phase === 'reentry') {
+      if (stg.reentryPath && stg.reentryPath.startsWith('A')) {
+        return { level: 'reentry', label: `🔵 左側接回 (${stg.reentryPath.slice(1)}/3)`, badgeClass: 'badge-brand', priority: 1 };
+      }
+      if (stg.reentryPath === 'C') {
+        return { level: 'reentry', label: '🚪 逃生門接回', badgeClass: 'badge-ok', priority: 1 };
+      }
+      return { level: 'reentry', label: '🚪 站穩20MA接回', badgeClass: 'badge-ok', priority: 1 };
+    }
     const tranches = getDefenseTranches(stock);
     const trigCount = tranches.filter(t => t.triggered).length;
     if (trigCount > 0) {
-      return { level: 'defense', label: `🔴 防禦減碼 (${trigCount}/3)`, badgeClass: 'badge-danger', priority: 1 };
+      return { level: 'defense', label: `🔴 防禦減碼 (${trigCount}/3)`, badgeClass: 'badge-danger', priority: 2 };
     }
     const g = stock.grid || {};
     if (stock.price < g.lower || stock.price > g.upper) {
-      return { level: 'grid_break', label: '🟣 蛛網破框', badgeClass: 'badge-brand', priority: 2 };
+      return { level: 'grid_break', label: '🟣 蛛網破框', badgeClass: 'badge-brand', priority: 3 };
     }
     if (stock.ma20 > 0 && stock.price < stock.ma20) {
-      return { level: 'ma20', label: '🟡 跌破 20MA', badgeClass: 'badge-warn', priority: 3 };
+      return { level: 'ma20', label: '🟡 跌破 20MA', badgeClass: 'badge-warn', priority: 4 };
     }
-    return { level: 'ok', label: '🟢 穩健續抱', badgeClass: 'badge-ok', priority: 4 };
+    return { level: 'ok', label: '🟢 穩健續抱', badgeClass: 'badge-ok', priority: 5 };
   }
 
   function getStockStage(stock, stockLedger) {
@@ -513,6 +523,7 @@ window.Engines = (function () {
     let coreVal = 0;
     let defVal = 0;
     let gridVal = 0;
+    let reentryAlerts = 0;
     let defenseAlerts = 0;
     let ma20Alerts = 0;
     let gridBreakAlerts = 0;
@@ -526,8 +537,12 @@ window.Engines = (function () {
       defVal += u.marketValue * (s.defPct / 100);
       gridVal += u.marketValue * (s.gridPct / 100);
 
-      const sig = getStockSignal(s);
-      if (sig.level === 'defense') {
+      const sig = getStockSignal(s, stockLedger);
+      if (sig.level === 'reentry') {
+        reentryAlerts++;
+        const stg = getStockStage(s, stockLedger);
+        alerts.push({ stockId: s.id, code: s.code, name: s.name, sig, targetSubTab: 'defense', detail: `現價 ${fmtPrice(s.price, s.type)} 進入${stg.stageTitle}` });
+      } else if (sig.level === 'defense') {
         defenseAlerts++;
         alerts.push({ stockId: s.id, code: s.code, name: s.name, sig, targetSubTab: 'defense', detail: `現價 ${fmtPrice(s.price, s.type)} 觸發防禦減碼線` });
       } else if (sig.level === 'grid_break') {
@@ -552,6 +567,7 @@ window.Engines = (function () {
       defVal: Math.round(defVal),
       gridVal: Math.round(gridVal),
       totalEquity: Math.round(totalEquity),
+      reentryAlerts,
       defenseAlerts,
       ma20Alerts,
       gridBreakAlerts,
