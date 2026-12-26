@@ -548,6 +548,110 @@ body {
   color: var(--tw-down);
 }
 
+/* Collapsible Mobile Holding Cards */
+.m-cards-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 4px;
+  font-size: 0.76rem;
+  color: var(--text-3);
+  font-weight: 700;
+}
+
+.m-card.collapsible {
+  padding: 0;
+  overflow: hidden;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.m-card.collapsible.expanded {
+  border-color: var(--brand-accent);
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.10);
+}
+
+.m-card-toggle {
+  width: 100%;
+  background: transparent;
+  border: none;
+  padding: 11px 12px;
+  text-align: left;
+  cursor: pointer;
+  color: inherit;
+  font: inherit;
+  display: block;
+}
+
+.m-card-toggle:active {
+  background: var(--surface-2);
+}
+
+.m-card-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.72rem;
+  color: var(--text-2);
+  flex-shrink: 0;
+  transition: transform 0.18s ease, background 0.16s ease;
+}
+
+.m-card.expanded .m-card-chevron {
+  transform: rotate(180deg);
+  background: var(--brand-soft);
+  color: var(--brand-text);
+  border-color: var(--brand-accent);
+}
+
+.m-compact-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 7px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+}
+
+.m-compact-price {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.m-compact-val {
+  font-size: 1.02rem;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.m-compact-chg {
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.m-compact-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.73rem;
+}
+
+.m-card-detail {
+  padding: 0 12px 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+  animation: fadeUp 0.16s ease;
+}
+
 @media (max-width: 540px) {
   .brand-title { font-size: 0.96rem; }
   .brand-sub { font-size: 0.68rem; }

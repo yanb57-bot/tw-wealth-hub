@@ -51,9 +51,11 @@ window.ViewsStocks = (function () {
   // =========================================================================
   // SUB-TAB 1: HOLDINGS
   // =========================================================================
-  function renderHoldings(state, portSum) {
+  function renderHoldings(state, portSum, expandedIds) {
     const E = window.Engines;
     const totalPct = v => (portSum.totalVal > 0 ? ((v / portSum.totalVal) * 100).toFixed(1) : '0.0');
+    const expSet = expandedIds instanceof Set ? expandedIds : new Set();
+    const allExpanded = state.stocks.length > 0 && state.stocks.every(s => expSet.has(s.id));
 
     const kpis = `<div class="kpi-grid cols-5">
       <div class="kpi-card">
@@ -183,6 +185,10 @@ window.ViewsStocks = (function () {
     </div>`;
 
     const mobileCards = `<div class="mobile-only m-list">
+      <div class="m-cards-toolbar">
+        <span>📱 持股卡片（${state.stocks.length} 檔・點擊任一卡片展開詳情）</span>
+        <button type="button" class="btn btn-sm" data-toggle-all-stock-cards="${allExpanded ? 'collapse' : 'expand'}">${allExpanded ? '▴ 全部收合' : '▾ 展開全部'}</button>
+      </div>
       ${state.stocks.map(s => {
         const u = E.calcUnrealized(s);
         const hAdj = E.calcAdjustedHigh(s);
@@ -192,80 +198,109 @@ window.ViewsStocks = (function () {
         const dc = E.calcDailyChange(s);
         const pd = E.calcPremiumDiscount(s);
         const ma = E.calcMaPosition(s);
+        const isExpanded = expSet.has(s.id);
         const priceCls = dc.cssClass;
         const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
         const chgSign = dc.change > 0 ? '+' : '';
         const chgShort = s.prevClose > 0 ? `${chgArrow}${chgSign}${dc.changePct.toFixed(2)}%` : '';
-        return `<div class="m-card">
-          <div class="m-card-head">
-            <div>
-              <div class="m-card-title">
-                <span>${esc(s.code)} ${esc(s.name)}</span>
-                <span class="badge">${esc(s.market)}</span>
-                ${s.splitRatio !== 1 ? `<span class="badge badge-warn">÷${s.splitRatio}</span>` : ''}
-                ${pd ? `<span class="badge ${pd.badgeClass}">${esc(pd.label)}</span>` : ''}
+        return `<div class="m-card collapsible ${isExpanded ? 'expanded' : ''}">
+          <button type="button" class="m-card-toggle" data-toggle-stock-card="${esc(s.id)}" aria-expanded="${isExpanded ? 'true' : 'false'}">
+            <div class="m-card-head" style="margin-bottom:0;align-items:center;">
+              <div style="min-width:0;">
+                <div class="m-card-title">
+                  <span>${esc(s.code)} ${esc(s.name)}</span>
+                  ${s.splitRatio !== 1 ? `<span class="badge badge-warn">÷${s.splitRatio}</span>` : ''}
+                  ${pd ? `<span class="badge ${pd.badgeClass}">${esc(pd.label)}</span>` : ''}
+                </div>
+                ${isExpanded ? `<div class="m-card-sub tnum">${esc(s.market)} · ${s.shares.toLocaleString()}股 · 市值 ${fmtNT(u.marketValue)} · 分艙 ${s.corePct}/${s.defPct}/${s.gridPct}%</div>` : ''}
               </div>
-              <div class="m-card-sub tnum">${s.shares.toLocaleString()}股 · 市值 ${fmtNT(u.marketValue)} · 分艙 ${s.corePct}/${s.defPct}/${s.gridPct}%</div>
+              <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                <span class="badge ${sig.badgeClass}">${esc(sig.label)}</span>
+                <span class="m-card-chevron" aria-hidden="true">▾</span>
+              </div>
             </div>
-            <span class="badge ${sig.badgeClass}">${esc(sig.label)}</span>
-          </div>
-          <div class="m-kv-grid cols-4">
-            <div>
-              <div class="m-kv-lbl">即時現價</div>
-              <div class="m-kv-val ${priceCls}">${E.fmtPrice(s.price, s.type)}</div>
-              ${chgShort ? `<div class="tnum ${priceCls || 'text-muted'}" style="font-size:0.68rem;font-weight:700;">${chgShort}</div>` : ''}
-            </div>
-            <div><div class="m-kv-lbl">均價</div><div class="m-kv-val">${E.fmtPrice(s.avgCost, s.type)}</div></div>
-            <div>
-              <div class="m-kv-lbl">還原 H'</div>
-              <div class="m-kv-val">${E.fmtPrice(hAdj, s.type)}</div>
-              <div class="text-muted tnum" style="font-size:0.66rem;">高 ${E.fmtPrice(s.refHigh, s.type)}</div>
-            </div>
-            <div><div class="m-kv-lbl">回檔%</div><div class="m-kv-val ${dd < 0 ? 'text-down' : 'text-up'}">${dd >= 0 ? '+' : ''}${dd.toFixed(1)}%</div></div>
-          </div>
 
-          <div class="ma-box">
-            <div class="ma-head">
-              <span>📐 均線位階（月／季／年線）</span>
-              <span class="badge ${ma.badgeClass}">${esc(ma.stance)}</span>
-            </div>
-            <div class="ma-grid">
-              ${ma.lines.map(l => l.available ? `
-                <div class="ma-chip ${l.above ? 'above' : 'below'}">
-                  <div class="ma-chip-lbl">${esc(l.shortLabel)}線 ${l.above ? '站上' : '跌破'}</div>
-                  <div class="ma-chip-val tnum ${l.cssClass}">${l.arrow} ${esc(l.formatted)}</div>
-                  <div class="ma-chip-bias tnum ${l.cssClass}">${l.biasPct >= 0 ? '+' : ''}${l.biasPct.toFixed(1)}%</div>
+            ${!isExpanded ? `
+              <div class="m-compact-row">
+                <div class="m-compact-price tnum">
+                  <span class="m-compact-val ${priceCls}">${E.fmtPrice(s.price, s.type)}</span>
+                  ${chgShort ? `<span class="m-compact-chg ${priceCls || 'text-muted'}">${chgShort}</span>` : ''}
                 </div>
-              ` : `
-                <div class="ma-chip">
-                  <div class="ma-chip-lbl">${esc(l.shortLabel)}線</div>
-                  <div class="ma-chip-val tnum text-muted">—</div>
-                  <div class="ma-chip-bias text-muted">未滿期</div>
+                <div class="m-compact-meta tnum">
+                  <span class="${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-weight:800;">${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%</span>
+                  <span class="text-muted">回檔 ${dd >= 0 ? '+' : ''}${dd.toFixed(1)}%</span>
+                  <span class="ma-inline-row" style="margin-top:0;">
+                    ${ma.lines.map(l => l.available
+                      ? `<span class="ma-mini ${l.above ? 'above' : 'below'}">${esc(l.shortLabel)}${l.arrow}</span>`
+                      : `<span class="ma-mini">${esc(l.shortLabel)}—</span>`
+                    ).join('')}
+                  </span>
                 </div>
-              `).join('')}
-            </div>
-          </div>
+              </div>
+            ` : ''}
+          </button>
 
-          <div class="stage-box phase-${stg.phase}" data-jump-stock="${esc(s.id)}" data-jump-sub="${esc(stg.targetSubTab)}" title="點擊進入該標的戰術工作台">
-            <div class="stage-pills">
-              <span class="stage-pill ${stg.phase === 'grid' ? 'active grid' : ''}">🕸️ 蛛網</span>
-              <span class="stage-pill ${stg.phase === 'defense' ? 'active defense' : ''}">🛡️ 減碼</span>
-              <span class="stage-pill ${stg.phase === 'reentry' ? 'active reentry' : ''}">🔄 接回</span>
-            </div>
-            <div class="stage-title">${esc(stg.stageTitle)}</div>
-            <div class="stage-hint tnum">${esc(stg.actionHint)}</div>
-          </div>
+          ${isExpanded ? `
+            <div class="m-card-detail">
+              <div class="m-kv-grid cols-4">
+                <div>
+                  <div class="m-kv-lbl">即時現價</div>
+                  <div class="m-kv-val ${priceCls}">${E.fmtPrice(s.price, s.type)}</div>
+                  ${chgShort ? `<div class="tnum ${priceCls || 'text-muted'}" style="font-size:0.68rem;font-weight:700;">${chgShort}</div>` : ''}
+                </div>
+                <div><div class="m-kv-lbl">均價</div><div class="m-kv-val">${E.fmtPrice(s.avgCost, s.type)}</div></div>
+                <div>
+                  <div class="m-kv-lbl">還原 H'</div>
+                  <div class="m-kv-val">${E.fmtPrice(hAdj, s.type)}</div>
+                  <div class="text-muted tnum" style="font-size:0.66rem;">高 ${E.fmtPrice(s.refHigh, s.type)}</div>
+                </div>
+                <div><div class="m-kv-lbl">回檔%</div><div class="m-kv-val ${dd < 0 ? 'text-down' : 'text-up'}">${dd >= 0 ? '+' : ''}${dd.toFixed(1)}%</div></div>
+              </div>
 
-          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.76rem;margin-bottom:10px;padding:0 2px;">
-            <span class="text-muted tnum">配息 ${s.div}${pd && pd.nav ? ` · 淨值 ${pd.nav.toFixed(2)}` : ''}</span>
-            <span class="tnum ${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-weight:800;">損益 ${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</span>
-          </div>
-          <div class="m-actions">
-            <button class="btn btn-sm" data-jump-stock="${esc(s.id)}" data-jump-sub="defense">🛡️ 防禦</button>
-            <button class="btn btn-sm" data-jump-stock="${esc(s.id)}" data-jump-sub="spiderweb">🕸️ 蛛網</button>
-            <button class="btn btn-sm btn-soft" data-action="smart-alloc" data-stock-id="${esc(s.id)}">✨ 智慧</button>
-            <button class="btn btn-sm" data-action="open-stock-modal" data-stock-id="${esc(s.id)}">✏️ 設定</button>
-          </div>
+              <div class="ma-box">
+                <div class="ma-head">
+                  <span>📐 均線位階（月／季／年線）</span>
+                  <span class="badge ${ma.badgeClass}">${esc(ma.stance)}</span>
+                </div>
+                <div class="ma-grid">
+                  ${ma.lines.map(l => l.available ? `
+                    <div class="ma-chip ${l.above ? 'above' : 'below'}">
+                      <div class="ma-chip-lbl">${esc(l.shortLabel)}線 ${l.above ? '站上' : '跌破'}</div>
+                      <div class="ma-chip-val tnum ${l.cssClass}">${l.arrow} ${esc(l.formatted)}</div>
+                      <div class="ma-chip-bias tnum ${l.cssClass}">${l.biasPct >= 0 ? '+' : ''}${l.biasPct.toFixed(1)}%</div>
+                    </div>
+                  ` : `
+                    <div class="ma-chip">
+                      <div class="ma-chip-lbl">${esc(l.shortLabel)}線</div>
+                      <div class="ma-chip-val tnum text-muted">—</div>
+                      <div class="ma-chip-bias text-muted">未滿期</div>
+                    </div>
+                  `).join('')}
+                </div>
+              </div>
+
+              <div class="stage-box phase-${stg.phase}" data-jump-stock="${esc(s.id)}" data-jump-sub="${esc(stg.targetSubTab)}" title="點擊進入該標的戰術工作台">
+                <div class="stage-pills">
+                  <span class="stage-pill ${stg.phase === 'grid' ? 'active grid' : ''}">🕸️ 蛛網</span>
+                  <span class="stage-pill ${stg.phase === 'defense' ? 'active defense' : ''}">🛡️ 減碼</span>
+                  <span class="stage-pill ${stg.phase === 'reentry' ? 'active reentry' : ''}">🔄 接回</span>
+                </div>
+                <div class="stage-title">${esc(stg.stageTitle)}</div>
+                <div class="stage-hint tnum">${esc(stg.actionHint)}</div>
+              </div>
+
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.76rem;margin-bottom:10px;padding:0 2px;">
+                <span class="text-muted tnum">配息 ${s.div}${pd && pd.nav ? ` · 淨值 ${pd.nav.toFixed(2)}` : ''}</span>
+                <span class="tnum ${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-weight:800;">損益 ${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</span>
+              </div>
+              <div class="m-actions">
+                <button class="btn btn-sm" data-jump-stock="${esc(s.id)}" data-jump-sub="defense">🛡️ 防禦</button>
+                <button class="btn btn-sm" data-jump-stock="${esc(s.id)}" data-jump-sub="spiderweb">🕸️ 蛛網</button>
+                <button class="btn btn-sm btn-soft" data-action="smart-alloc" data-stock-id="${esc(s.id)}">✨ 智慧</button>
+                <button class="btn btn-sm" data-action="open-stock-modal" data-stock-id="${esc(s.id)}">✏️ 設定</button>
+              </div>
+            </div>
+          ` : ''}
         </div>`;
       }).join('')}
     </div>`;
@@ -681,11 +716,11 @@ window.ViewsStocks = (function () {
     `;
   }
 
-  function render(state, computed) {
+  function render(state, computed, expandedIds) {
     const sub = state.ui.subTabs.stocks || 'holdings';
     const selected = state.stocks.find(s => s.id === state.ui.selectedStockId) || state.stocks[0];
     let body = '';
-    if (sub === 'holdings') body = renderHoldings(state, computed.portSum);
+    if (sub === 'holdings') body = renderHoldings(state, computed.portSum, expandedIds);
     else if (sub === 'defense' && selected) body = renderDefense(state, selected);
     else if (sub === 'spiderweb' && selected) body = renderSpiderweb(state, selected);
     else if (sub === 'rebalance') body = renderRebalance(state, computed);
