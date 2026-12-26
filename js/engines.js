@@ -56,6 +56,46 @@ window.Engines = (function () {
     return ((stock.price - hAdj) / hAdj) * 100;
   }
 
+  function calcDailyChange(stock) {
+    const price = Number(stock?.price) || 0;
+    const prev = Number(stock?.prevClose) || 0;
+    if (!(price > 0) || !(prev > 0)) {
+      return { change: 0, changePct: 0, direction: 'flat', cssClass: '' };
+    }
+    const change = Number((price - prev).toFixed(4));
+    const changePct = (change / prev) * 100;
+    if (change > 1e-6) return { change, changePct, direction: 'up', cssClass: 'text-up' };
+    if (change < -1e-6) return { change, changePct, direction: 'down', cssClass: 'text-down' };
+    return { change: 0, changePct: 0, direction: 'flat', cssClass: '' };
+  }
+
+  function calcPremiumDiscount(stock) {
+    if (!stock || stock.type !== 'ETF') return null;
+    const nav = Number(stock.nav);
+    const price = Number(stock.price);
+    let pct = null;
+    if (Number.isFinite(nav) && nav > 0 && Number.isFinite(price) && price > 0) {
+      pct = Number((((price - nav) / nav) * 100).toFixed(2));
+    } else if (stock.premiumDiscountPct !== null && stock.premiumDiscountPct !== undefined && Number.isFinite(Number(stock.premiumDiscountPct))) {
+      pct = Number(Number(stock.premiumDiscountPct).toFixed(2));
+    }
+    if (pct === null) return null;
+    const isPremium = pct > 0.005;
+    const isDiscount = pct < -0.005;
+    const label = isPremium ? `溢價 +${pct.toFixed(2)}%` : (isDiscount ? `折價 ${pct.toFixed(2)}%` : '平價 0.00%');
+    // High premium >= 1% warns against chasing; discount is favorable (green/ok)
+    const badgeClass = pct >= 1.0 ? 'badge-danger' : (isPremium ? 'badge-warn' : (isDiscount ? 'badge-ok' : ''));
+    return {
+      nav: Number.isFinite(nav) && nav > 0 ? nav : null,
+      pct,
+      isPremium,
+      isDiscount,
+      label,
+      badgeClass,
+      navTime: stock.navTime || '',
+    };
+  }
+
   function getTierShares(stock) {
     const total = Math.max(0, Number(stock.shares) || 0);
     const core = Math.round((total * (Number(stock.corePct) || 0)) / 100);
@@ -1600,6 +1640,8 @@ window.Engines = (function () {
     calcAdjustedHigh,
     calcUnrealized,
     getDrawdownPct,
+    calcDailyChange,
+    calcPremiumDiscount,
     getTierShares,
     getDefenseTranches,
     getReentryPaths,

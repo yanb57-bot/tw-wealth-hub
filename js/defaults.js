@@ -111,6 +111,7 @@ window.Defaults = (function () {
         snapshotTradeDate: '',
         marketStatus: '',
         taiex: null,
+        marketIndices: null,
       },
 
       // === Stock War Room (stock-v7) ===
@@ -285,6 +286,10 @@ window.Defaults = (function () {
       price: Math.max(0.01, price || 10),
       prevClose: Math.max(0, Number(s.prevClose) || price || 0),
       ma20: Math.max(0, Number(s.ma20) || price || 0),
+      high3m: Math.max(0, Number(s.high3m) || 0),
+      nav: s.nav !== null && s.nav !== undefined && Number.isFinite(Number(s.nav)) && Number(s.nav) > 0 ? Number(s.nav) : null,
+      premiumDiscountPct: s.premiumDiscountPct !== null && s.premiumDiscountPct !== undefined && Number.isFinite(Number(s.premiumDiscountPct)) ? Number(s.premiumDiscountPct) : null,
+      navTime: String(s.navTime || ''),
       div: Math.max(0, Number(s.div) || 0),
       exDate: String(s.exDate || ''),
       splitRatio: Number(s.splitRatio) > 0 ? Number(s.splitRatio) : 1,
