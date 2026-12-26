@@ -1377,6 +1377,135 @@ window.Modals = (function () {
     });
   }
 
+  // =========================================================================
+  // 10. DIVIDEND MONTH DETAIL BOTTOM SHEET (LAYERED DRILL-DOWN)
+  // =========================================================================
+  function openDividendMonthModal(app, initialMonth, initialMode) {
+    let month = Math.max(1, Math.min(12, parseInt(initialMonth, 10) || 1));
+    const mode = initialMode || app.state.ui.calendarMode || 'postActual';
+
+    function renderMonthSheet(body) {
+      const cfg = app.state.dividendConfig;
+      const etfs = cfg.etfs || [];
+      const divRes = window.Engines.computeDividendsAndTax(cfg);
+      const m = divRes.months[month - 1];
+      if (!m) return;
+
+      const prevM = month === 1 ? 12 : month - 1;
+      const nextM = month === 12 ? 1 : month + 1;
+      const payers = etfs
+        .map((e, idx) => ({ e, idx, amt: m.perEtf[e.code] || 0 }))
+        .filter(x => x.amt > 0)
+        .sort((a, b) => b.amt - a.amt);
+      const isJanBonus = month === 1 && cfg.includeJanDoubleBonus && divRes.janOldBonus > 0;
+      const titleEl = document.getElementById('sheetTitle');
+      if (titleEl) titleEl.textContent = `🗓️ ${month} 月配息明細`;
+
+      body.innerHTML = `
+        <div class="cal-sheet-nav">
+          <button type="button" class="btn btn-sm" id="mDivPrevBtn">◀ ${prevM} 月</button>
+          <span class="badge badge-brand">${mode === 'postActual' ? '✨ 2027 實領模式' : (mode === 'postNormal' ? '🟢 換後常態模式' : '📦 換股前舊倉模式')}</span>
+          <button type="button" class="btn btn-sm" id="mDivNextBtn">${nextM} 月 ▶</button>
+        </div>
+
+        <div class="m-kv-grid cols-3" style="margin-bottom:10px;">
+          <div>
+            <div class="m-kv-lbl">換股前舊倉</div>
+            <div class="m-kv-val tnum">${fmtNT(m.preSum)}</div>
+          </div>
+          <div>
+            <div class="m-kv-lbl">換後常態</div>
+            <div class="m-kv-val tnum text-ok">${fmtNT(m.postNormal)}</div>
+          </div>
+          <div>
+            <div class="m-kv-lbl">2027 實領</div>
+            <div class="m-kv-val tnum" style="color:var(--brand-text);">${fmtNT(m.postActual)}</div>
+          </div>
+        </div>
+
+        <div class="callout ${m.diff >= 0 ? 'ok' : 'warn'}" style="margin-bottom:12px;">
+          <div style="font-size:0.8rem;" class="tnum">
+            <strong>常態月差額（換後 − 舊倉）：</strong>
+            <strong class="${m.diff >= 0 ? 'text-ok' : 'text-danger'}">${fmtSign(m.diff)}</strong>
+            ${isJanBonus ? `<br>🎉 <strong>含 1 月舊息雙領紅利 +${fmtNT(divRes.janOldBonus)}</strong>（合計實領 ${fmtNT(m.postActual)}）` : ''}
+          </div>
+        </div>
+
+        <div style="font-size:0.8rem;font-weight:800;margin-bottom:6px;color:var(--text-2);">🟢 換股後主力月配</div>
+        <div class="cal-etf-detail-row" style="margin-bottom:12px;border-left:3px solid var(--ok);">
+          <div class="cal-etf-detail-top">
+            <div style="min-width:0;">
+              <strong>${esc(divRes.postTarget.code)} ${esc(divRes.postTarget.name)}</strong>
+              <span class="badge badge-ok" style="margin-left:4px;">主力月配</span>
+            </div>
+            <strong class="tnum text-ok">${fmtNT(m.postNormal)}</strong>
+          </div>
+          <div class="cal-etf-detail-sub tnum">
+            <span>目標 ${cfg.postSwapLots406A} 張 × ${divRes.postTarget.divPerShare} 元/股</span>
+            <span>${divRes.postTarget.lastExDate ? `最近除息 ${esc(divRes.postTarget.lastExDate)}` : ''}${divRes.postTarget.lastPayDate ? ` · 發放 ${esc(divRes.postTarget.lastPayDate)}` : ''}</span>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">
+          <strong style="font-size:0.8rem;color:var(--text-2);">📦 ${month} 月舊倉逐檔配息明細（共 ${payers.length} 檔）</strong>
+          <span class="text-muted tnum" style="font-size:0.74rem;">合計 ${fmtNT(m.preSum)}</span>
+        </div>
+
+        ${payers.length ? `
+          <div class="m-list" style="gap:7px;">
+            ${payers.map(({ e, idx, amt }) => {
+              const c54Txt = e.c54Pct != null ? `${e.c54Pct.toFixed(1)}%` : `${cfg.c54RatioPct}%(預設)`;
+              const freq = (e.months || []).length >= 12 ? '月配' : ((e.months || []).length === 4 ? '季配' : ((e.months || []).length === 2 ? '半年配' : '年配'));
+              return `<div class="cal-etf-detail-row">
+                <div class="cal-etf-detail-top">
+                  <div style="min-width:0;">
+                    <strong>${esc(e.code)}</strong> ${esc(e.name)}
+                    <span class="badge badge-brand">${freq}</span>
+                    ${month === 1 && e.isJanOldBonus ? '<span class="badge badge-warn">1月雙領</span>' : ''}
+                  </div>
+                  <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                    <strong class="tnum">${fmtNT(amt)}</strong>
+                    <button type="button" class="btn btn-sm" data-m-edit-etf="${idx}" title="編輯標的">✏️</button>
+                  </div>
+                </div>
+                <div class="cal-etf-detail-sub tnum">
+                  <span>${e.lots} 張 × ${e.divPerShare} 元/股 · 54C ${c54Txt}${e.estYieldPct ? ` · 殖利率 ${e.estYieldPct}%` : ''}</span>
+                  <span>${e.lastExDate ? `除息 ${esc(e.lastExDate)}` : ''}${e.lastPayDate ? ` · 發放 ${esc(e.lastPayDate)}` : ''}</span>
+                </div>
+              </div>`;
+            }).join('')}
+          </div>
+        ` : `<div class="callout" style="margin-bottom:0;"><span class="text-muted">舊倉在 ${month} 月沒有配息入帳標的。</span></div>`}
+      `;
+
+      body.querySelector('#mDivPrevBtn').addEventListener('click', () => {
+        month = prevM;
+        renderMonthSheet(body);
+      });
+      body.querySelector('#mDivNextBtn').addEventListener('click', () => {
+        month = nextM;
+        renderMonthSheet(body);
+      });
+      body.querySelectorAll('[data-m-edit-etf]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.mEditEtf);
+          openEtfModal(app, idx);
+        });
+      });
+    }
+
+    open({
+      title: `🗓️ ${month} 月配息明細`,
+      bodyHtml: '',
+      footHtml: `<button type="button" class="btn btn-soft" id="mDivExportIcsBtn">📅 匯出除息/領息日曆</button><button type="button" class="btn btn-primary" id="mDivCloseBtn">完成</button>`,
+      onMount(body, foot) {
+        renderMonthSheet(body);
+        foot.querySelector('#mDivExportIcsBtn').addEventListener('click', () => openCalendarExportModal(app, 'dividends'));
+        foot.querySelector('#mDivCloseBtn').addEventListener('click', close);
+      },
+    });
+  }
+
   return {
     open,
     close,
@@ -1391,5 +1520,6 @@ window.Modals = (function () {
     openSettingsModal,
     openDataHealthModal,
     openCalendarExportModal,
+    openDividendMonthModal,
   };
 })();

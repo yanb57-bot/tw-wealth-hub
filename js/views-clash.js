@@ -298,165 +298,336 @@ window.ViewsClash = (function () {
   }
 
   // =========================================================================
-  // SUB-TAB 2: DYNAMIC DIVIDEND CALENDAR & ETF PORTFOLIO
+  // SUB-TAB 2: DYNAMIC DIVIDEND CALENDAR & ETF PORTFOLIO (3-LAYER MOBILE-FIRST)
   // =========================================================================
-  function renderCalendar(state, computed) {
+  function fmtWan(n) {
+    const v = Number(n) || 0;
+    if (v <= 0) return '0';
+    if (v >= 10000) return `${(v / 10000).toFixed(1)}萬`;
+    return Math.round(v).toLocaleString();
+  }
+
+  function renderCalendar(state, computed, extra = {}) {
     const { divRes } = computed;
     const cfg = state.dividendConfig;
     const etfs = cfg.etfs || [];
+    const calMode = ['postActual', 'postNormal', 'preSwap'].includes(state.ui.calendarMode)
+      ? state.ui.calendarMode
+      : 'postActual';
+    const isEtfListCollapsed = state.ui.accordions.divEtfList !== false;
+    const isTargetCfgCollapsed = state.ui.accordions.divTargetCfg !== false;
+    const isMatrixCollapsed = Boolean(state.ui.accordions.divMatrix);
+    const expEtfSet = extra.expandedEtfCodes instanceof Set ? extra.expandedEtfCodes : new Set();
+    const allEtfsExpanded = etfs.length > 0 && etfs.every(e => expEtfSet.has(e.code));
+
+    // Current month in Asia/Taipei (1..12)
+    let curMonth = 0;
+    try {
+      const tp = window.Defaults?.todayTaipei ? window.Defaults.todayTaipei() : new Date().toISOString().slice(0, 10);
+      curMonth = parseInt(tp.slice(5, 7), 10) || 0;
+    } catch (_) {
+      curMonth = new Date().getMonth() + 1;
+    }
+
+    // Active mode summary figures
+    const modeInfo = calMode === 'postActual'
+      ? {
+          label: '2027 實領',
+          annual: divRes.postActualAnnual,
+          monthlyAvg: divRes.postActualMonthlyAvg,
+          thirdLbl: '1月雙領紅利',
+          thirdVal: divRes.janOldBonus > 0 ? `+${fmtWan(divRes.janOldBonus)}` : '未計入',
+          thirdSub: divRes.janOldBonus > 0 ? fmtNT(divRes.janOldBonus) : '可於底部設定開啟',
+          thirdCls: divRes.janOldBonus > 0 ? 'text-warn' : 'text-muted',
+          getMonthVal: m => m.postActual,
+        }
+      : (calMode === 'postNormal'
+        ? {
+            label: '換後常態',
+            annual: divRes.postNormalAnnual,
+            monthlyAvg: divRes.postMonthly,
+            thirdLbl: `主力 ${divRes.postTarget.code}`,
+            thirdVal: `${cfg.postSwapLots406A} 張`,
+            thirdSub: `單次 ${divRes.postTarget.divPerShare} 元/股`,
+            thirdCls: 'text-ok',
+            getMonthVal: m => m.postNormal,
+          }
+        : {
+            label: '換股前舊倉',
+            annual: divRes.preAnnual,
+            monthlyAvg: divRes.preMonthlyAvg,
+            thirdLbl: '月配波動區間',
+            thirdVal: `${fmtWan(divRes.preMin)}～${fmtWan(divRes.preMax)}`,
+            thirdSub: `共 ${etfs.length} 檔舊倉標的`,
+            thirdCls: '',
+            getMonthVal: m => m.preSum,
+          });
+
+    const maxMonthVal = Math.max(1, ...divRes.months.map(m => modeInfo.getMonthVal(m)));
+
+    // Upcoming ex-dividend / payout countdown banner (using live/estimated calendar events)
+    let upcomingEvents = [];
+    try {
+      if (window.Engines?.collectCalendarEvents) {
+        const allEv = window.Engines.collectCalendarEvents(state, {
+          includeDividends: true,
+          includeLoans: false,
+          includeGraceEnd: false,
+          includeEstimated: true,
+          horizonDays: 60,
+        });
+        const todayStr = window.Defaults?.todayTaipei ? window.Defaults.todayTaipei() : new Date().toISOString().slice(0, 10);
+        const todayMs = Date.parse(todayStr + 'T00:00:00Z');
+        upcomingEvents = allEv.slice(0, 2).map(ev => {
+          const evMs = Date.parse(ev.date + 'T00:00:00Z');
+          const diffDays = Number.isFinite(evMs) && Number.isFinite(todayMs) ? Math.round((evMs - todayMs) / 86400000) : null;
+          const kind = ev.category === 'ex_div' ? '除息' : '領息';
+          const mmdd = ev.date ? ev.date.slice(5).replace('-', '/') : '';
+          const dayTxt = diffDays === 0 ? '今天' : (diffDays === 1 ? '明天' : (diffDays > 1 ? `${diffDays}天後` : ''));
+          return { code: ev.code || '', kind, mmdd, dayTxt, estimated: ev.estimated };
+        });
+      }
+    } catch (_) {}
+
+    // Frequency counts for collapsed ETF list summary
+    const freqCounts = { m: 0, q: 0, other: 0 };
+    etfs.forEach(e => {
+      const len = (e.months || []).length;
+      if (len >= 12) freqCounts.m++;
+      else if (len === 4) freqCounts.q++;
+      else freqCounts.other++;
+    });
 
     return `
+      <!-- LAYER 1: Compact Top Overview + Mode Switcher + Upcoming Dividend Countdown -->
       <section class="card">
-        <div class="card-head">
+        <div class="cal-mode-bar" role="tablist" aria-label="配息月曆顯示模式">
+          <button type="button" class="cal-mode-btn ${calMode === 'postActual' ? 'active' : ''}" data-cal-mode="postActual">✨ 2027 實領</button>
+          <button type="button" class="cal-mode-btn ${calMode === 'postNormal' ? 'active' : ''}" data-cal-mode="postNormal">🟢 換後常態</button>
+          <button type="button" class="cal-mode-btn ${calMode === 'preSwap' ? 'active' : ''}" data-cal-mode="preSwap">📦 換股前舊倉</button>
+        </div>
+
+        <div class="cal-kpi-strip">
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">${esc(modeInfo.label)}年配息</div>
+            <div class="cal-kpi-cell-val tnum text-ok">${fmtNT(modeInfo.annual)}</div>
+            <div class="cal-kpi-cell-sub tnum">對比舊倉 ${modeInfo.annual - divRes.preAnnual >= 0 ? '+' : ''}${fmtWan(modeInfo.annual - divRes.preAnnual)}</div>
+          </div>
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">月均入帳</div>
+            <div class="cal-kpi-cell-val tnum">${fmtNT(modeInfo.monthlyAvg)}</div>
+            <div class="cal-kpi-cell-sub tnum">${calMode === 'preSwap' ? '波動較大' : `常態 ${fmtWan(divRes.postMonthly)}/月`}</div>
+          </div>
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">${esc(modeInfo.thirdLbl)}</div>
+            <div class="cal-kpi-cell-val tnum ${modeInfo.thirdCls}">${esc(modeInfo.thirdVal)}</div>
+            <div class="cal-kpi-cell-sub tnum">${esc(modeInfo.thirdSub)}</div>
+          </div>
+        </div>
+
+        <div class="cal-upcoming-strip">
+          <div class="cal-upcoming-items">
+            <strong>🔔 近期除息/領息</strong>
+            ${upcomingEvents.length
+              ? upcomingEvents.map(u => `<span class="badge ${u.kind === '領息' ? 'badge-ok' : 'badge-brand'}">${esc(u.code)} ${u.kind} ${esc(u.mmdd)}${u.dayTxt ? ` (${u.dayTxt})` : ''}${u.estimated ? ' 估' : ''}</span>`).join('')
+              : '<span class="text-muted">近 60 天無已公告除息或領息行程</span>'}
+          </div>
+          <button type="button" class="btn btn-sm" style="flex-shrink:0;" data-action="open-calendar-export" data-preset="dividends">📅 日曆</button>
+        </div>
+      </section>
+
+      <!-- LAYER 2: Interactive 3x4 (Mobile) / 4x3 (Desktop) 12-Month Calendar Grid -->
+      <section class="card">
+        <div class="card-head" style="margin-bottom:10px;">
           <div>
-            <h2 class="card-title">🗓️ 動態配息月曆與換股目標設定</h2>
-            <div class="card-sub">最後配息同步：${esc(cfg.divLastSyncedAt || state.syncConfig.lastSyncTime || '尚未同步')}</div>
+            <h2 class="card-title">🗓️ 12 個月配息月曆（${esc(modeInfo.label)}）</h2>
+            <div class="card-sub">點擊任一月份，從底部彈出該月逐檔明細、除息發放日與換股前後比較</div>
           </div>
-          <div class="btn-row">
-            <button class="btn btn-sm btn-primary" data-action="open-etf-modal" data-etf-idx="-1">＋ 新增配息標的</button>
-            <button class="btn btn-sm" data-action="bridge-stocks-to-etfs" title="將台股戰情相同代號的張數同步至配息標的">🔗 同步戰情張數</button>
-          </div>
+          <span class="badge badge-brand">${esc(modeInfo.label)}</span>
         </div>
 
-        <div class="field-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:12px;">
-          <div class="field">
-            <label>換股目標主力月配標的</label>
-            <select class="editable" data-divcfg="postSwapTargetCode">
-              ${etfs.map(e => `<option value="${esc(e.code)}" ${e.code === cfg.postSwapTargetCode ? 'selected' : ''}>${esc(e.code)} ${esc(e.name)}</option>`).join('')}
-            </select>
-          </div>
-          <div class="field">
-            <label>換股後目標張數</label>
-            <input type="number" step="0.5" class="editable" value="${cfg.postSwapLots406A}" data-divcfg="postSwapLots406A" />
-          </div>
-          <div class="field">
-            <label>線上同步配息採用值</label>
-            <select class="editable" data-divcfg="divSyncMode">
-              <option value="latest" ${cfg.divSyncMode === 'latest' ? 'selected' : ''}>最新單次配息</option>
-              <option value="avg" ${cfg.divSyncMode === 'avg' ? 'selected' : ''}>近一年平均配息</option>
-            </select>
-          </div>
-          <div class="field" style="justify-content:flex-end;">
-            <label class="check-label"><input type="checkbox" ${cfg.includeJanDoubleBonus ? 'checked' : ''} data-divcfg-bool="includeJanDoubleBonus" /> 計入 2027/01 雙領 12 月舊息 (${fmtNT(divRes.janOldBonus)})</label>
-            <label class="check-label" style="margin-top:4px;"><input type="checkbox" ${cfg.divAutoUpdateMonths ? 'checked' : ''} data-divcfg-bool="divAutoUpdateMonths" /> 同步時自動更新發放月份</label>
-          </div>
+        <div class="cal-grid-12">
+          ${divRes.months.map(m => {
+            const val = modeInfo.getMonthVal(m);
+            const pct = Math.min(100, Math.round((val / maxMonthVal) * 100));
+            const payers = etfs.filter(e => m.perEtf[e.code] > 0);
+            const isCur = m.month === curMonth;
+            const isJanBonus = m.month === 1 && calMode === 'postActual' && cfg.includeJanDoubleBonus && divRes.janOldBonus > 0;
+            const subRight = calMode === 'preSwap'
+              ? `${payers.length} 檔`
+              : (m.diff === 0 ? '持平' : `${m.diff > 0 ? '+' : '-'}${fmtWan(Math.abs(m.diff))}`);
+            const subRightCls = calMode === 'preSwap' ? '' : (m.diff >= 0 ? 'text-ok' : 'text-danger');
+            return `<button type="button" class="cal-tile ${isCur ? 'is-current' : ''} ${isJanBonus ? 'is-bonus' : ''}" data-action="open-div-month-modal" data-month="${m.month}" data-mode="${calMode}" title="${m.month}月 ${esc(modeInfo.label)} ${fmtNT(val)}（點擊查看明細）">
+              <div class="cal-tile-top">
+                <span class="cal-tile-month">${m.month} 月</span>
+                ${isJanBonus
+                  ? '<span class="cal-tile-tag bonus">雙領</span>'
+                  : (isCur ? '<span class="cal-tile-tag">本月</span>' : `<span style="font-size:0.65rem;color:var(--text-3);">${payers.length}檔</span>`)}
+              </div>
+              <div class="cal-tile-amt tnum ${val <= 0 ? 'zero' : ''}">${fmtWan(val)}</div>
+              <div class="cal-tile-meta tnum">
+                <span>${isJanBonus || isCur ? `${payers.length}檔` : 'vs舊倉'}</span>
+                <span class="${subRightCls}" style="font-weight:700;">${subRight}</span>
+              </div>
+              <div class="cal-tile-bar"><div class="cal-tile-bar-fill" style="width:${pct}%;"></div></div>
+            </button>`;
+          }).join('')}
         </div>
 
-        <!-- ETF Parameter Chips -->
-        <div class="etf-grid">
-          ${etfs.map((e, idx) => `
-            <div class="etf-chip">
-              <div class="etf-chip-head">
-                <div style="min-width:0;">
-                  <strong style="font-size:0.92rem;">${esc(e.code)}</strong>
-                  <span class="badge badge-brand">${freqLabel(e.months)}</span>
-                  ${e.isJanOldBonus ? '<span class="badge badge-warn">1月雙領</span>' : ''}
-                  <div class="text-muted" style="font-size:0.74rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(e.name)}</div>
-                </div>
-                <div class="btn-row" style="gap:4px;">
-                  <button class="btn btn-sm" title="編輯標的" data-action="open-etf-modal" data-etf-idx="${idx}">✏️</button>
-                  <button class="btn btn-sm btn-danger" title="刪除" data-action="delete-etf" data-etf-idx="${idx}">✕</button>
-                </div>
-              </div>
-              <div class="field-grid" style="gap:8px;margin-bottom:6px;">
-                <div class="field">
-                  <label>原倉張數</label>
-                  <input type="number" step="0.5" class="editable cell-input" value="${e.lots}" data-etf-inline="${idx}" data-field="lots" />
-                </div>
-                <div class="field">
-                  <label>單次配息(元/股)</label>
-                  <input type="number" step="0.001" class="editable cell-input" value="${e.divPerShare}" data-etf-inline="${idx}" data-field="divPerShare" />
-                </div>
-              </div>
-              <div style="font-size:0.72rem;color:var(--text-3);display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;">
-                <span>發放月: ${e.months.length === 12 ? '每月' : (e.months.join(',') || '無')} · <strong style="color:var(--brand-text);">54C ${e.c54Pct != null ? e.c54Pct.toFixed(1) + '%' : `${cfg.c54RatioPct}%(預設)`}</strong></span>
-                <span class="tnum">${e.lastPrice ? `現價 ${e.lastPrice}` : ''} ${e.estYieldPct ? `· 殖利率 ${e.estYieldPct}%` : ''}</span>
-              </div>
+        <!-- Optional Desktop Full 12-Month Matrix (Collapsible) -->
+        <div class="desktop-only loan-integrated-divider">
+          <button class="accordion-btn" data-toggle-acc="divMatrix" type="button" aria-expanded="${isMatrixCollapsed ? 'false' : 'true'}">
+            <div class="accordion-head-main">
+              <div class="accordion-head-title">📅 桌面版完整 12 個月展開矩陣表</div>
+              <div class="accordion-head-sub">並列檢視全部 ${etfs.length} 檔各月配息金額與全年合計</div>
             </div>
-          `).join('')}
+            <span class="accordion-toggle-pill">${isMatrixCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+          </button>
+          <div class="accordion-body ${isMatrixCollapsed ? 'collapsed' : ''}">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>月份</th>
+                    ${etfs.map(e => `<th class="r">${esc(e.code)}</th>`).join('')}
+                    <th class="r">換股前月總</th>
+                    <th class="r">換後常態月總</th>
+                    <th class="r">月差額</th>
+                    <th class="r">2027實領</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${divRes.months.map(m => `<tr class="row-clickable" data-action="open-div-month-modal" data-month="${m.month}" data-mode="${calMode}">
+                    <td style="font-weight:700;">${m.month} 月</td>
+                    ${etfs.map(e => `<td class="r ${m.perEtf[e.code] > 0 ? '' : 'text-muted'}">${m.perEtf[e.code] > 0 ? m.perEtf[e.code].toLocaleString() : '—'}</td>`).join('')}
+                    <td class="r" style="font-weight:700;">${m.preSum.toLocaleString()}</td>
+                    <td class="r text-ok" style="font-weight:700;">${m.postNormal.toLocaleString()}</td>
+                    <td class="r ${m.diff >= 0 ? 'text-ok' : 'text-danger'}">${m.diff >= 0 ? '+' : ''}${m.diff.toLocaleString()}</td>
+                    <td class="r" style="font-weight:800;">${m.postActual.toLocaleString()}</td>
+                  </tr>`).join('')}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td>全年合計</td>
+                    ${etfs.map(e => `<td class="r">${divRes.months.reduce((a, b) => a + (b.perEtf[e.code] || 0), 0).toLocaleString()}</td>`).join('')}
+                    <td class="r">${divRes.preAnnual.toLocaleString()}</td>
+                    <td class="r text-ok">${divRes.postNormalAnnual.toLocaleString()}</td>
+                    <td class="r">${(divRes.postNormalAnnual - divRes.preAnnual) >= 0 ? '+' : ''}${(divRes.postNormalAnnual - divRes.preAnnual).toLocaleString()}</td>
+                    <td class="r">${divRes.postActualAnnual.toLocaleString()}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- 12-Month Summary Comparison -->
-      <div class="kpi-grid cols-3">
-        <div class="kpi-card">
-          <div class="kpi-lbl">換股前舊倉年配息</div>
-          <div class="kpi-val tnum">${fmtNT(divRes.preAnnual)}</div>
-          <div class="kpi-sub tnum">月均 ${fmtNT(divRes.preMonthlyAvg)}（月波動 ${fmtNT(divRes.preMin)}～${fmtNT(divRes.preMax)}）</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-lbl">換股後常態年配息 (${esc(divRes.postTarget.code)})</div>
-          <div class="kpi-val tnum text-ok">${fmtNT(divRes.postNormalAnnual)}</div>
-          <div class="kpi-sub tnum">每月穩定 ${fmtNT(divRes.postMonthly)}（${cfg.postSwapLots406A} 張 × ${divRes.postTarget.divPerShare}）</div>
-        </div>
-        <div class="kpi-card">
-          <div class="kpi-lbl">2027 實領現金流 (含1月雙領)</div>
-          <div class="kpi-val tnum" style="color:var(--brand-text)">${fmtNT(divRes.postActualAnnual)}</div>
-          <div class="kpi-sub tnum">月均 ${fmtNT(divRes.postActualMonthlyAvg)} · 1月舊息紅利 ${fmtNT(divRes.janOldBonus)}</div>
-        </div>
-      </div>
+      <!-- LAYER 3A: Collapsible ETF Dividend List (Default Collapsed; Per-ETF Compact Rows Expand on Tap) -->
+      <section class="card">
+        <button class="accordion-btn" data-toggle-acc="divEtfList" type="button" aria-expanded="${isEtfListCollapsed ? 'false' : 'true'}">
+          <div class="accordion-head-main">
+            <div class="accordion-head-title">📋 我的配息標的清單（共 ${etfs.length} 檔）</div>
+            <div class="accordion-head-sub tnum">月配 ${freqCounts.m}・季配 ${freqCounts.q}・半年/年配 ${freqCounts.other}｜點擊展開管理各檔張數與單次配息</div>
+          </div>
+          <span class="accordion-toggle-pill">${isEtfListCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+        </button>
 
-      <!-- Desktop 12-Month Matrix -->
-      <section class="card desktop-only">
-        <div class="card-head">
-          <h2 class="card-title">📅 12 個月動態配息月曆比較表</h2>
-        </div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>月份</th>
-                ${etfs.map(e => `<th class="r">${esc(e.code)}</th>`).join('')}
-                <th class="r">換股前月總</th>
-                <th class="r">換後常態月總</th>
-                <th class="r">月差額</th>
-                <th class="r">2027實領</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${divRes.months.map(m => `<tr>
-                <td style="font-weight:700;">${m.month} 月</td>
-                ${etfs.map(e => `<td class="r ${m.perEtf[e.code] > 0 ? '' : 'text-muted'}">${m.perEtf[e.code] > 0 ? m.perEtf[e.code].toLocaleString() : '—'}</td>`).join('')}
-                <td class="r" style="font-weight:700;">${m.preSum.toLocaleString()}</td>
-                <td class="r text-ok" style="font-weight:700;">${m.postNormal.toLocaleString()}</td>
-                <td class="r ${m.diff >= 0 ? 'text-ok' : 'text-danger'}">${m.diff >= 0 ? '+' : ''}${m.diff.toLocaleString()}</td>
-                <td class="r" style="font-weight:800;">${m.postActual.toLocaleString()}</td>
-              </tr>`).join('')}
-            </tbody>
-            <tfoot>
-              <tr>
-                <td>全年合計</td>
-                ${etfs.map(e => `<td class="r">${divRes.months.reduce((a, b) => a + (b.perEtf[e.code] || 0), 0).toLocaleString()}</td>`).join('')}
-                <td class="r">${divRes.preAnnual.toLocaleString()}</td>
-                <td class="r text-ok">${divRes.postNormalAnnual.toLocaleString()}</td>
-                <td class="r">${(divRes.postNormalAnnual - divRes.preAnnual) >= 0 ? '+' : ''}${(divRes.postNormalAnnual - divRes.preAnnual).toLocaleString()}</td>
-                <td class="r">${divRes.postActualAnnual.toLocaleString()}</td>
-              </tr>
-            </tfoot>
-          </table>
+        <div class="accordion-body ${isEtfListCollapsed ? 'collapsed' : ''}">
+          <div class="m-cards-toolbar" style="margin-bottom:8px;">
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm btn-primary" data-action="open-etf-modal" data-etf-idx="-1">＋ 新增標的</button>
+              <button type="button" class="btn btn-sm" data-action="bridge-stocks-to-etfs" title="將台股戰情相同代號的張數同步至配息標的">🔗 同步張數</button>
+            </div>
+            <button type="button" class="btn btn-sm" data-toggle-all-etf-cards="${allEtfsExpanded ? 'collapse' : 'expand'}">${allEtfsExpanded ? '▴ 全部收合' : '▾ 展開全部'}</button>
+          </div>
+
+          <div class="m-list">
+            ${etfs.map((e, idx) => {
+              const isExp = expEtfSet.has(e.code);
+              const singleAmt = Math.round((Number(e.lots) || 0) * 1000 * (Number(e.divPerShare) || 0));
+              const c54Label = e.c54Pct != null ? `${e.c54Pct.toFixed(1)}%` : `${cfg.c54RatioPct}%(預設)`;
+              return `<div class="m-card collapsible ${isExp ? 'expanded' : ''}" style="box-shadow:none;background:var(--surface-2);">
+                <button type="button" class="m-card-toggle" data-toggle-etf-card="${esc(e.code)}" aria-expanded="${isExp ? 'true' : 'false'}">
+                  <div class="m-card-head" style="margin-bottom:0;align-items:center;">
+                    <div style="min-width:0;">
+                      <div class="m-card-title">
+                        <span>${esc(e.code)} ${esc(e.name)}</span>
+                        <span class="badge badge-brand">${freqLabel(e.months)}</span>
+                        ${e.isJanOldBonus ? '<span class="badge badge-warn">1月雙領</span>' : ''}
+                      </div>
+                      <div class="m-card-sub tnum">${e.lots}張 × ${e.divPerShare}元 · 54C ${c54Label}${e.estYieldPct ? ` · 殖利率 ${e.estYieldPct}%` : ''}</div>
+                    </div>
+                    <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
+                      <span class="tnum text-ok" style="font-size:0.84rem;font-weight:800;">${fmtNT(singleAmt)}</span>
+                      <span class="m-card-chevron" aria-hidden="true">▾</span>
+                    </div>
+                  </div>
+                </button>
+
+                ${isExp ? `
+                  <div class="m-card-detail" style="padding-top:10px;border-top:1px dashed var(--border);">
+                    <div class="field-grid" style="gap:8px;margin-bottom:8px;">
+                      <div class="field">
+                        <label>原倉張數</label>
+                        <input type="number" step="0.5" class="editable cell-input" value="${e.lots}" data-etf-inline="${idx}" data-field="lots" />
+                      </div>
+                      <div class="field">
+                        <label>單次配息 (元/股)</label>
+                        <input type="number" step="0.001" class="editable cell-input" value="${e.divPerShare}" data-etf-inline="${idx}" data-field="divPerShare" />
+                      </div>
+                    </div>
+                    <div style="font-size:0.74rem;color:var(--text-3);display:flex;justify-content:space-between;flex-wrap:wrap;gap:4px;margin-bottom:8px;" class="tnum">
+                      <span>發放月：${e.months.length === 12 ? '每月' : (e.months.join(', ') || '無')}</span>
+                      <span>${e.lastExDate ? `除息 ${esc(e.lastExDate)}` : ''}${e.lastPayDate ? ` · 發放 ${esc(e.lastPayDate)}` : ''}${e.lastPrice ? ` · 現價 ${e.lastPrice}` : ''}</span>
+                    </div>
+                    <div class="m-actions">
+                      <button type="button" class="btn btn-sm btn-soft" data-action="open-etf-modal" data-etf-idx="${idx}">✏️ 完整編輯</button>
+                      <button type="button" class="btn btn-sm btn-danger" data-action="delete-etf" data-etf-idx="${idx}">🗑️ 移除標的</button>
+                    </div>
+                  </div>
+                ` : ''}
+              </div>`;
+            }).join('')}
+          </div>
         </div>
       </section>
 
-      <!-- Mobile Monthly Dividend Cards -->
-      <div class="mobile-only m-list">
-        ${divRes.months.map(m => {
-          const payers = etfs.filter(e => m.perEtf[e.code] > 0);
-          return `<div class="m-card">
-            <div class="m-card-head" style="margin-bottom:6px;">
-              <strong>${m.month} 月配息</strong>
-              <span class="tnum text-ok" style="font-weight:800;">實領 ${fmtNT(m.postActual)}</span>
+      <!-- LAYER 3B: Collapsible Swap Target & Sync Settings (Positioned at Bottom, Default Collapsed) -->
+      <section class="card">
+        <button class="accordion-btn" data-toggle-acc="divTargetCfg" type="button" aria-expanded="${isTargetCfgCollapsed ? 'false' : 'true'}">
+          <div class="accordion-head-main">
+            <div class="accordion-head-title">⚙️ 換股目標與配息同步設定</div>
+            <div class="accordion-head-sub tnum">主力 ${esc(cfg.postSwapTargetCode)} × ${cfg.postSwapLots406A} 張｜${cfg.divSyncMode === 'avg' ? '年均配息' : '最新單次'}｜${cfg.includeJanDoubleBonus ? '含1月雙領' : '不含1月雙領'}｜同步 ${esc(cfg.divLastSyncedAt || state.syncConfig.lastSyncTime || '尚未同步')}</div>
+          </div>
+          <span class="accordion-toggle-pill">${isTargetCfgCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+        </button>
+
+        <div class="accordion-body ${isTargetCfgCollapsed ? 'collapsed' : ''}">
+          <div class="field-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:10px;">
+            <div class="field">
+              <label>換股目標主力月配標的</label>
+              <select class="editable" data-divcfg="postSwapTargetCode">
+                ${etfs.map(e => `<option value="${esc(e.code)}" ${e.code === cfg.postSwapTargetCode ? 'selected' : ''}>${esc(e.code)} ${esc(e.name)}</option>`).join('')}
+              </select>
             </div>
-            <div class="m-kv-grid cols-3" style="margin-bottom:8px;">
-              <div><div class="m-kv-lbl">換股前</div><div class="m-kv-val">${m.preSum.toLocaleString()}</div></div>
-              <div><div class="m-kv-lbl">換後常態</div><div class="m-kv-val text-ok">${m.postNormal.toLocaleString()}</div></div>
-              <div><div class="m-kv-lbl">常態差額</div><div class="m-kv-val ${m.diff >= 0 ? 'text-ok' : 'text-danger'}">${m.diff >= 0 ? '+' : ''}${m.diff.toLocaleString()}</div></div>
+            <div class="field">
+              <label>換股後目標張數</label>
+              <input type="number" step="0.5" class="editable" value="${cfg.postSwapLots406A}" data-divcfg="postSwapLots406A" />
             </div>
-            <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              ${payers.map(e => `<span class="badge">${esc(e.code)} ${m.perEtf[e.code].toLocaleString()}</span>`).join('') || '<span class="text-muted" style="font-size:0.75rem;">舊倉本月無配息</span>'}
+            <div class="field">
+              <label>線上同步配息採用值</label>
+              <select class="editable" data-divcfg="divSyncMode">
+                <option value="latest" ${cfg.divSyncMode === 'latest' ? 'selected' : ''}>最新單次配息</option>
+                <option value="avg" ${cfg.divSyncMode === 'avg' ? 'selected' : ''}>近一年平均配息</option>
+              </select>
             </div>
-          </div>`;
-        }).join('')}
-      </div>
+            <div class="field" style="justify-content:flex-end;">
+              <label class="check-label"><input type="checkbox" ${cfg.includeJanDoubleBonus ? 'checked' : ''} data-divcfg-bool="includeJanDoubleBonus" /> 計入 2027/01 雙領 12 月舊息 (${fmtNT(divRes.janOldBonus)})</label>
+              <label class="check-label" style="margin-top:4px;"><input type="checkbox" ${cfg.divAutoUpdateMonths ? 'checked' : ''} data-divcfg-bool="divAutoUpdateMonths" /> 同步時自動更新發放月份</label>
+            </div>
+          </div>
+        </div>
+      </section>
     `;
   }
 
@@ -727,7 +898,7 @@ window.ViewsClash = (function () {
     const sub = state.ui.subTabs.clash || 'clash';
     let body = '';
     if (sub === 'clash') body = renderClash(state, computed);
-    else if (sub === 'calendar') body = renderCalendar(state, computed);
+    else if (sub === 'calendar') body = renderCalendar(state, computed, extra);
     else body = renderTax(state, computed, extra);
     return renderSubTabs(sub) + body;
   }
