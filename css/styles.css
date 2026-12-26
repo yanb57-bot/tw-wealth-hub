@@ -309,6 +309,65 @@ body {
   background: var(--warn);
 }
 
+.sync-pill.danger .sync-dot {
+  background: var(--danger);
+}
+
+.health-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text-2);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.health-chip:hover {
+  border-color: var(--brand-accent);
+  transform: translateY(-1px);
+}
+
+.health-chip .health-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+
+.health-chip.ok {
+  background: var(--ok-soft);
+  border-color: var(--tw-down-border);
+  color: var(--ok);
+}
+
+.health-chip.warn {
+  background: var(--warn-soft);
+  border-color: rgba(217, 119, 6, 0.35);
+  color: var(--warn);
+}
+
+.health-chip.warn .health-dot {
+  background: var(--warn);
+}
+
+.health-chip.danger {
+  background: var(--danger-soft);
+  border-color: rgba(220, 38, 38, 0.35);
+  color: var(--danger);
+}
+
+.health-chip.danger .health-dot {
+  background: var(--danger);
+}
+
 @media (max-width: 540px) {
   .brand-title { font-size: 0.96rem; }
   .brand-sub { font-size: 0.68rem; }

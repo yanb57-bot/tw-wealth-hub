@@ -645,6 +645,9 @@ window.LiveSync = (function () {
     }
     state.syncConfig.marketStatus = snap?.marketStatus || '已同步';
     state.syncConfig.lastSyncTime = window.Defaults.nowTaipeiDisplay();
+    if (snap?.updatedAt) state.syncConfig.snapshotUpdatedAt = snap.updatedAt;
+    else state.syncConfig.snapshotUpdatedAt = new Date().toISOString();
+    if (snap?.tradeDate) state.syncConfig.snapshotTradeDate = snap.tradeDate;
     updated.source = gasData ? 'GAS 即時 + 快照' : (snap ? `即時行情 (${snap.updatedAtDisplay || '最新'})` : 'FinMind 直連');
     state.syncConfig.lastSyncSource = updated.source;
 
