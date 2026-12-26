@@ -148,10 +148,12 @@ window.Defaults = (function () {
         carryTargetEtfCode: '',
         rebalanceThresholdPct: 5,
         maxBuyPremiumPct: 1.0,
+        rebalanceExtraCash: 0,
         rebalanceTargets: {
-          market: 35,
+          market: 30,
+          leverage: 10,
           dividend: 25,
-          growth: 25,
+          growth: 20,
           cashBond: 15,
         },
       },
@@ -322,6 +324,7 @@ window.Defaults = (function () {
       type,
       market: s.market === '上櫃' ? '上櫃' : '上市',
       category: String(s.category || (type === 'ETF' ? 'ETF' : '個股')),
+      assetBucket: ['market', 'leverage', 'dividend', 'growth', 'cashBond'].includes(s.assetBucket) ? s.assetBucket : '',
       shares: Math.max(0, Number(s.shares) || 0),
       avgCost: Math.max(0, Number(s.avgCost) || 0),
       refHigh: Math.max(0.01, Number(s.refHigh) || price || 10),
@@ -420,6 +423,12 @@ window.Defaults = (function () {
     const def = createDefaultState();
     if (!raw || typeof raw !== 'object') return def;
 
+    const rawRebTargets = raw.strategyConfig && raw.strategyConfig.rebalanceTargets;
+    const hasLegacy4Buckets = rawRebTargets && rawRebTargets.leverage === undefined && (
+      rawRebTargets.market !== undefined || rawRebTargets.dividend !== undefined ||
+      rawRebTargets.growth !== undefined || rawRebTargets.cashBond !== undefined
+    );
+
     const merged = {
       ...def,
       ...raw,
@@ -437,9 +446,11 @@ window.Defaults = (function () {
       strategyConfig: {
         ...def.strategyConfig,
         ...(raw.strategyConfig || {}),
+        rebalanceExtraCash: Math.max(0, Number(raw.strategyConfig?.rebalanceExtraCash) || 0),
         rebalanceTargets: {
           ...def.strategyConfig.rebalanceTargets,
-          ...((raw.strategyConfig && raw.strategyConfig.rebalanceTargets) || {}),
+          ...(rawRebTargets || {}),
+          ...(hasLegacy4Buckets ? { leverage: 0 } : {}),
         },
       },
       loanParams: { ...def.loanParams, ...(raw.loanParams || {}) },

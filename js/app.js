@@ -726,12 +726,22 @@
           this.saveAndRender();
         } else if (el.dataset.strategyInput) {
           const k = el.dataset.strategyInput;
-          this.state.strategyConfig[k] = el.type === 'number' ? Number(el.value) : el.value;
+          const rawVal = el.type === 'number' ? Number(el.value) : el.value;
+          this.state.strategyConfig[k] = k === 'rebalanceExtraCash' ? Math.max(0, Number(rawVal) || 0) : rawVal;
           this.saveAndRender();
         } else if (el.dataset.rebalanceTarget) {
           const bId = el.dataset.rebalanceTarget;
           this.state.strategyConfig.rebalanceTargets[bId] = Math.max(0, Math.min(100, Number(el.value) || 0));
           this.saveAndRender();
+        } else if (el.dataset.stockBucket) {
+          const s = this.state.stocks.find(x => x.id === el.dataset.stockBucket);
+          if (s) {
+            const validIds = (window.Engines.ASSET_BUCKET_DEFS || []).map(b => b.id);
+            s.assetBucket = validIds.includes(el.value) ? el.value : '';
+            const lbl = (window.Engines.ASSET_BUCKET_DEFS || []).find(b => b.id === s.assetBucket)?.label || '自動判定';
+            this.saveAndRender();
+            this.toast(`⚖️ 已將 ${s.code} 再平衡資產類型設為「${lbl}」`, 'ok');
+          }
         } else if (el.dataset.stockInline) {
           const s = this.state.stocks.find(x => x.id === el.dataset.stockInline);
           if (s) {
