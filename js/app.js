@@ -561,6 +561,13 @@
           return;
         }
 
+        const clashYearBtn = e.target.closest('[data-clash-year]');
+        if (clashYearBtn) {
+          this.state.dividendConfig.clashYear = Number(clashYearBtn.dataset.clashYear) || 2027;
+          this.saveAndRender();
+          return;
+        }
+
         const calModeBtn = e.target.closest('[data-cal-mode]');
         if (calModeBtn) {
           this.state.ui.calendarMode = calModeBtn.dataset.calMode;
@@ -802,6 +809,9 @@
           if (ta) this.copyText(ta.value, '已複製券商智慧單設定參數');
           break;
         }
+        case 'open-clash-month-modal':
+          window.Modals.openClashMonthModal(this, Number(el.dataset.month));
+          break;
         case 'open-div-month-modal':
           window.Modals.openDividendMonthModal(this, Number(el.dataset.month), el.dataset.mode || this.state.ui.calendarMode);
           break;

@@ -41,259 +41,332 @@ window.ViewsClash = (function () {
   }
 
   // =========================================================================
-  // SUB-TAB 1: 12-MONTH DIVIDEND x LOAN CASHFLOW CLASH
+  // SUB-TAB 1: 12-MONTH DIVIDEND x LOAN CASHFLOW CLASH (3-LAYER MOBILE-FIRST)
   // =========================================================================
+  function fmtSignedWan(n) {
+    const v = Number(n) || 0;
+    const sign = v >= 0 ? '+' : '-';
+    const abs = Math.abs(v);
+    if (abs >= 10000) return `${sign}${(abs / 10000).toFixed(1)}萬`;
+    return `${sign}${Math.round(abs).toLocaleString()}`;
+  }
+
   function renderClash(state, computed) {
     const { clashRes, loanRes } = computed;
     const cfg = state.dividendConfig;
     const isCompact = window.innerWidth < 900 || state.ui.forceMobile;
+    const isChartCollapsed = state.ui.accordions.clashChart !== false;
+    const isWaterfallCollapsed = state.ui.accordions.clashWaterfall !== false;
+    const isSettingsCollapsed = state.ui.accordions.clashSettings !== false;
+    const isTableCollapsed = Boolean(state.ui.accordions.clashTable);
+
     const lv2Status = clashRes.firstLv2Month === 0
       ? '期初已達 Lv.2 防線'
-      : (clashRes.firstLv2Month ? `${clashRes.firstLv2Month} 月跨過 Lv.2 防線` : '年底尚未達 Lv.2 防線');
+      : (clashRes.firstLv2Month ? `${clashRes.firstLv2Month} 月達 Lv.2 防線` : '年底未達 Lv.2 防線');
+    const modeLabel = cfg.clashMode === 'postActual'
+      ? '換股後實領'
+      : (cfg.clashMode === 'postNormal' ? '換後常態月配' : '換股前舊倉');
+
+    // Current Taipei year & month for highlighting "本月"
+    let curYear = 0;
+    let curMonth = 0;
+    try {
+      const tp = window.Defaults?.todayTaipei ? window.Defaults.todayTaipei() : new Date().toISOString().slice(0, 10);
+      curYear = parseInt(tp.slice(0, 4), 10) || 0;
+      curMonth = parseInt(tp.slice(5, 7), 10) || 0;
+    } catch (_) {}
+
+    const yearOpts = [
+      { yr: 2027, tag: '含雙領' },
+      { yr: 2028, tag: '常態年' },
+      { yr: 2029, tag: '寬限觀察' },
+      { yr: 2030, tag: '全額攤還' },
+    ];
 
     return `
+      <!-- LAYER 1: One-Tap Year Switcher + 2x2 Core KPIs + Concise Cashflow Summary -->
       <section class="card">
-        <div class="card-head">
-          <div>
-            <h2 class="card-title">💥 ${clashRes.year} 逐月配息 × 貸款扣款對撞儀表板</h2>
-            <div class="card-sub">動態連動所有有效貸款寬限期、央行升息壓測 (${loanRes.rateAdj.totalFloatAdjPct >= 0 ? '+' : ''}${loanRes.rateAdj.totalFloatAdjPct.toFixed(3)}%) 與滾動現金水庫</div>
+        <div class="clash-year-bar" role="tablist" aria-label="模擬年度切換">
+          ${yearOpts.map(o => `
+            <button type="button" class="clash-year-btn ${Number(cfg.clashYear) === o.yr ? 'active' : ''}" data-clash-year="${o.yr}">
+              <span>${o.yr}</span>
+              <small>${o.tag}</small>
+            </button>
+          `).join('')}
+        </div>
+
+        <div class="clash-kpi-2x2">
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">全年實拿配息</div>
+            <div class="cal-kpi-cell-val tnum text-ok">${fmtNT(clashRes.annualNetDiv)}</div>
+            <div class="cal-kpi-cell-sub tnum">月均 ${fmtNT(clashRes.annualNetDiv / 12)}${cfg.deductNhiInClash ? ` · 扣健保 ${fmtWan(clashRes.annualNhi)}` : ''}</div>
+          </div>
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">全年貸款應繳</div>
+            <div class="cal-kpi-cell-val tnum">${fmtNT(clashRes.annualLoan)}</div>
+            <div class="cal-kpi-cell-sub tnum">房 ${Math.round(clashRes.annualHome / 10000)}萬 · 理 ${Math.round(clashRes.annualRevolve / 10000)}萬 · 信 ${Math.round(clashRes.annualCredit / 10000)}萬</div>
+          </div>
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">全年淨流 / 覆蓋率</div>
+            <div class="cal-kpi-cell-val tnum ${clashRes.annualNetCash >= 0 ? 'text-ok' : 'text-danger'}">${fmtSign(clashRes.annualNetCash)}</div>
+            <div class="cal-kpi-cell-sub tnum">覆蓋 ${clashRes.annualCovPct.toFixed(1)}% · ${clashRes.deficitMonths > 0 ? `<span class="text-danger">缺口 ${clashRes.deficitMonths} 月</span>` : '全年無缺口'}</div>
+          </div>
+          <div class="cal-kpi-cell">
+            <div class="cal-kpi-cell-lbl">年底滾動水庫</div>
+            <div class="cal-kpi-cell-val tnum">${fmtNT(clashRes.endingPool)}</div>
+            <div class="cal-kpi-cell-sub">${esc(lv2Status)}</div>
           </div>
         </div>
 
-        <div class="field-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:12px;">
-          <div class="field">
-            <label>模擬年度</label>
-            <select class="editable" data-divcfg="clashYear">
-              <option value="2027" ${cfg.clashYear == 2027 ? 'selected' : ''}>2027 年</option>
-              <option value="2028" ${cfg.clashYear == 2028 ? 'selected' : ''}>2028 年</option>
-              <option value="2029" ${cfg.clashYear == 2029 ? 'selected' : ''}>2029 年 (寬限期滿觀察)</option>
-              <option value="2030" ${cfg.clashYear == 2030 ? 'selected' : ''}>2030 年 (全額本息攤還)</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>配息來源模式</label>
-            <select class="editable" data-divcfg="clashMode">
-              <option value="postActual" ${cfg.clashMode === 'postActual' ? 'selected' : ''}>換股後實領 (含2027/01雙領舊息)</option>
-              <option value="postNormal" ${cfg.clashMode === 'postNormal' ? 'selected' : ''}>換股後常態月配</option>
-              <option value="preSwap" ${cfg.clashMode === 'preSwap' ? 'selected' : ''}>換股前舊倉配息</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>期初現金水庫 (元)</label>
-            <input type="number" step="10000" class="editable" value="${cfg.initialPool}" data-divcfg="initialPool" />
-          </div>
-          <div class="field">
-            <label>Lv.2 深熊防線門檻 (元)</label>
-            <input type="number" step="10000" class="editable" value="${cfg.lv2Threshold}" data-divcfg="lv2Threshold" />
-          </div>
-        </div>
-
-        <label class="check-label" style="margin-bottom:14px;">
-          <input type="checkbox" ${cfg.deductNhiInClash ? 'checked' : ''} data-divcfg-bool="deductNhiInClash" />
-          對撞時先扣除預估二代健保補充保費 (2.11%)
-        </label>
-
-        <div class="kpi-grid cols-4" style="margin-bottom:14px;">
-          <div class="kpi-card">
-            <div class="kpi-lbl">全年實拿配息入帳</div>
-            <div class="kpi-val tnum text-ok">${fmtNT(clashRes.annualNetDiv)}</div>
-            <div class="kpi-sub tnum">月均 ${fmtNT(clashRes.annualNetDiv / 12)} · 健保 ${fmtNT(clashRes.annualNhi)}</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-lbl">全年貸款應繳總額</div>
-            <div class="kpi-val tnum">${fmtNT(clashRes.annualLoan)}</div>
-            <div class="kpi-sub tnum">房貸 ${Math.round(clashRes.annualHome / 10000)}萬 · 理財 ${Math.round(clashRes.annualRevolve / 10000)}萬 · 信貸 ${Math.round(clashRes.annualCredit / 10000)}萬</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-lbl">全年淨現金流 / 覆蓋率</div>
-            <div class="kpi-val tnum ${clashRes.annualNetCash >= 0 ? 'text-ok' : 'text-danger'}">${fmtSign(clashRes.annualNetCash)}</div>
-            <div class="kpi-sub tnum">覆蓋率 ${clashRes.annualCovPct.toFixed(1)}% · 缺口月數 ${clashRes.deficitMonths} 個月</div>
-          </div>
-          <div class="kpi-card">
-            <div class="kpi-lbl">年底滾動現金水庫</div>
-            <div class="kpi-val tnum">${fmtNT(clashRes.endingPool)}</div>
-            <div class="kpi-sub">${lv2Status}</div>
-          </div>
-        </div>
-
-        ${window.Charts.renderClashSvg(clashRes.months, clashRes.lv2Threshold, isCompact)}
-
-        <div class="callout ${clashRes.deficitMonths > 0 ? 'warn' : 'ok'}" style="margin-top:14px;margin-bottom:0;">
-          <div>
-            <strong>💡 現金流判讀：</strong>
-            ${clashRes.year} 年平均每月淨結餘 <strong>${fmtSign(clashRes.annualNetCash / 12)}</strong>，
-            ${clashRes.graceEndEvents.length ? `本年度有貸款寬限期滿（${esc(clashRes.graceEndEvents.join('、'))}），月繳將跳升。` : '本年度無新增寬限期滿衝擊，建議同時切換至 2029 / 2030 年預演寬限期滿壓力測試。'}
+        <div class="callout ${clashRes.deficitMonths > 0 || clashRes.graceEndEvents.length ? 'warn' : 'ok'}" style="margin-bottom:0;">
+          <div style="font-size:0.78rem;" class="tnum">
+            <strong>💡 ${clashRes.year} 現金流判讀：</strong>月均淨流 <strong>${fmtSign(clashRes.annualNetCash / 12)}</strong>（央行壓測 ${loanRes.rateAdj.totalFloatAdjPct >= 0 ? '+' : ''}${loanRes.rateAdj.totalFloatAdjPct.toFixed(3)}%）。
+            ${clashRes.graceEndEvents.length ? `⚠️ 本年寬限期滿：<strong>${esc(clashRes.graceEndEvents.join('、'))}</strong>，點擊橘標月份檢視跳升細節。` : '本年無寬限期滿衝擊，可點上方 2029 / 2030 秒切預演。'}
           </div>
         </div>
       </section>
 
-      <!-- Desktop 12-Month Table -->
-      <section class="card desktop-only">
-        <div class="card-head">
-          <h2 class="card-title">📋 ${clashRes.year} 逐月配息對撞明細表</h2>
+      <!-- LAYER 2: Interactive 3x4 (Mobile) / 4x3 (Desktop) 12-Month Clash Grid -->
+      <section class="card">
+        <div class="card-head" style="margin-bottom:10px;">
+          <div>
+            <h2 class="card-title">💥 ${clashRes.year} 全年 12 個月對撞方格</h2>
+            <div class="card-sub">點擊任一月份，從底部滑出該月配息入帳、房貸/理財/信貸扣款拆解與累計水庫</div>
+          </div>
+          <span class="badge ${clashRes.deficitMonths > 0 ? 'badge-danger' : 'badge-ok'}">${clashRes.deficitMonths > 0 ? `缺口 ${clashRes.deficitMonths} 月` : '全年正向'}</span>
         </div>
-        <div class="table-wrap">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>月份</th>
-                <th class="r">預估配息</th>
-                <th class="r">二代健保</th>
-                <th class="r">實拿淨額</th>
-                <th class="r">一般房貸</th>
-                <th class="r">理財房貸</th>
-                <th class="r">信用貸款</th>
-                <th class="r">貸款應繳</th>
-                <th class="r">當月淨流</th>
-                <th class="r">覆蓋率</th>
-                <th class="r">累計水庫</th>
-                <th>狀態燈號</th>
-              </tr>
-            </thead>
-            <tbody>
-              ${clashRes.months.map(m => `<tr>
-                <td style="font-weight:700;">${esc(m.ym)}</td>
-                <td class="r">${Math.round(m.grossDiv).toLocaleString()}</td>
-                <td class="r text-muted">${Math.round(m.estNhi).toLocaleString()}</td>
-                <td class="r text-ok" style="font-weight:700;">${Math.round(m.netDiv).toLocaleString()}</td>
-                <td class="r">${Math.round(m.payHome).toLocaleString()}</td>
-                <td class="r">${Math.round(m.payRevolve).toLocaleString()}</td>
-                <td class="r">${Math.round(m.payCredit).toLocaleString()}</td>
-                <td class="r" style="font-weight:700;">${Math.round(m.totalLoanPay).toLocaleString()}</td>
-                <td class="r ${m.netCash >= 0 ? 'text-ok' : 'text-danger'}" style="font-weight:800;">${m.netCash >= 0 ? '+' : ''}${Math.round(m.netCash).toLocaleString()}</td>
-                <td class="r">${m.covPct.toFixed(1)}%</td>
-                <td class="r" style="font-weight:700;">${Math.round(m.runningPool).toLocaleString()}</td>
-                <td>${m.badges.map(b => `<span class="badge ${b.cls}">${esc(b.text)}</span>`).join(' ')}</td>
-              </tr>`).join('')}
-            </tbody>
-            <tfoot>
-              <tr>
-                <td>全年合計</td>
-                <td class="r">${Math.round(clashRes.annualGrossDiv).toLocaleString()}</td>
-                <td class="r">${Math.round(clashRes.annualNhi).toLocaleString()}</td>
-                <td class="r text-ok">${Math.round(clashRes.annualNetDiv).toLocaleString()}</td>
-                <td class="r">${Math.round(clashRes.annualHome).toLocaleString()}</td>
-                <td class="r">${Math.round(clashRes.annualRevolve).toLocaleString()}</td>
-                <td class="r">${Math.round(clashRes.annualCredit).toLocaleString()}</td>
-                <td class="r">${Math.round(clashRes.annualLoan).toLocaleString()}</td>
-                <td class="r ${clashRes.annualNetCash >= 0 ? 'text-ok' : 'text-danger'}">${clashRes.annualNetCash >= 0 ? '+' : ''}${Math.round(clashRes.annualNetCash).toLocaleString()}</td>
-                <td class="r">${clashRes.annualCovPct.toFixed(1)}%</td>
-                <td class="r">${Math.round(clashRes.endingPool).toLocaleString()}</td>
-                <td>${lv2Status}</td>
-              </tr>
-            </tfoot>
-          </table>
+
+        <div class="cal-grid-12">
+          ${clashRes.months.map(m => {
+            const isDeficit = m.netCash < 0;
+            const isGrace = m.graceEndedLoans && m.graceEndedLoans.length > 0;
+            const isCur = Number(clashRes.year) === curYear && m.month === curMonth;
+            const barPct = Math.min(100, Math.max(4, Math.round(m.covPct)));
+            let tagHtml = `<span style="font-size:0.65rem;color:var(--text-3);">${m.covPct.toFixed(0)}%</span>`;
+            if (isGrace) tagHtml = '<span class="cal-tile-tag bonus">寬限滿</span>';
+            else if (isDeficit) tagHtml = '<span class="cal-tile-tag danger">缺口</span>';
+            else if (m.hasJanBonus) tagHtml = '<span class="cal-tile-tag bonus">雙領</span>';
+            else if (isCur) tagHtml = '<span class="cal-tile-tag">本月</span>';
+
+            return `<button type="button" class="cal-tile ${isDeficit ? 'is-deficit' : ''} ${isGrace ? 'is-grace' : ''} ${isCur ? 'is-current' : ''}" data-action="open-clash-month-modal" data-month="${m.month}" title="${esc(m.ym)} 淨流 ${fmtSign(m.netCash)}｜覆蓋 ${m.covPct.toFixed(1)}%（點擊看明細）">
+              <div class="cal-tile-top">
+                <span class="cal-tile-month">${m.month} 月</span>
+                ${tagHtml}
+              </div>
+              <div class="cal-tile-amt tnum ${isDeficit ? 'neg' : ''}">${fmtSignedWan(m.netCash)}</div>
+              <div class="cal-tile-meta tnum">
+                <span>覆蓋 ${m.covPct.toFixed(0)}%</span>
+                <span>庫 ${fmtWan(m.runningPool)}</span>
+              </div>
+              <div class="cal-tile-bar"><div class="cal-tile-bar-fill ${isDeficit ? 'danger' : ''}" style="width:${barPct}%;"></div></div>
+            </button>`;
+          }).join('')}
+        </div>
+
+        <!-- Optional Desktop Full 12-Month Clash Table (Collapsible) -->
+        <div class="desktop-only loan-integrated-divider">
+          <button class="accordion-btn" data-toggle-acc="clashTable" type="button" aria-expanded="${isTableCollapsed ? 'false' : 'true'}">
+            <div class="accordion-head-main">
+              <div class="accordion-head-title">📋 桌面版 ${clashRes.year} 逐月對撞完整明細表</div>
+              <div class="accordion-head-sub">並列檢視配息、健保、一般房貸、理財房貸、信貸與累計水庫（點擊任一列開啟月份彈窗）</div>
+            </div>
+            <span class="accordion-toggle-pill">${isTableCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+          </button>
+          <div class="accordion-body ${isTableCollapsed ? 'collapsed' : ''}">
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>月份</th>
+                    <th class="r">預估配息</th>
+                    <th class="r">二代健保</th>
+                    <th class="r">實拿淨額</th>
+                    <th class="r">一般房貸</th>
+                    <th class="r">理財房貸</th>
+                    <th class="r">信用貸款</th>
+                    <th class="r">貸款應繳</th>
+                    <th class="r">當月淨流</th>
+                    <th class="r">覆蓋率</th>
+                    <th class="r">累計水庫</th>
+                    <th>狀態燈號</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  ${clashRes.months.map(m => `<tr class="row-clickable" data-action="open-clash-month-modal" data-month="${m.month}">
+                    <td style="font-weight:700;">${esc(m.ym)}</td>
+                    <td class="r">${Math.round(m.grossDiv).toLocaleString()}</td>
+                    <td class="r text-muted">${Math.round(m.estNhi).toLocaleString()}</td>
+                    <td class="r text-ok" style="font-weight:700;">${Math.round(m.netDiv).toLocaleString()}</td>
+                    <td class="r">${Math.round(m.payHome).toLocaleString()}</td>
+                    <td class="r">${Math.round(m.payRevolve).toLocaleString()}</td>
+                    <td class="r">${Math.round(m.payCredit).toLocaleString()}</td>
+                    <td class="r" style="font-weight:700;">${Math.round(m.totalLoanPay).toLocaleString()}</td>
+                    <td class="r ${m.netCash >= 0 ? 'text-ok' : 'text-danger'}" style="font-weight:800;">${m.netCash >= 0 ? '+' : ''}${Math.round(m.netCash).toLocaleString()}</td>
+                    <td class="r">${m.covPct.toFixed(1)}%</td>
+                    <td class="r" style="font-weight:700;">${Math.round(m.runningPool).toLocaleString()}</td>
+                    <td>${m.badges.map(b => `<span class="badge ${b.cls}">${esc(b.text)}</span>`).join(' ')}</td>
+                  </tr>`).join('')}
+                </tbody>
+                <tfoot>
+                  <tr>
+                    <td>全年合計</td>
+                    <td class="r">${Math.round(clashRes.annualGrossDiv).toLocaleString()}</td>
+                    <td class="r">${Math.round(clashRes.annualNhi).toLocaleString()}</td>
+                    <td class="r text-ok">${Math.round(clashRes.annualNetDiv).toLocaleString()}</td>
+                    <td class="r">${Math.round(clashRes.annualHome).toLocaleString()}</td>
+                    <td class="r">${Math.round(clashRes.annualRevolve).toLocaleString()}</td>
+                    <td class="r">${Math.round(clashRes.annualCredit).toLocaleString()}</td>
+                    <td class="r">${Math.round(clashRes.annualLoan).toLocaleString()}</td>
+                    <td class="r ${clashRes.annualNetCash >= 0 ? 'text-ok' : 'text-danger'}">${clashRes.annualNetCash >= 0 ? '+' : ''}${Math.round(clashRes.annualNetCash).toLocaleString()}</td>
+                    <td class="r">${clashRes.annualCovPct.toFixed(1)}%</td>
+                    <td class="r">${Math.round(clashRes.endingPool).toLocaleString()}</td>
+                    <td>${esc(lv2Status)}</td>
+                  </tr>
+                </tfoot>
+              </table>
+            </div>
+          </div>
         </div>
       </section>
 
-      <!-- Mobile 12-Month Clash Cards -->
-      <div class="mobile-only m-list">
-        ${clashRes.months.map(m => `
-          <div class="m-card">
-            <div class="m-card-head" style="margin-bottom:8px;">
-              <div>
-                <div class="m-card-title">${esc(m.ym)}</div>
-                <div class="m-card-sub tnum">房貸 ${Math.round(m.payHome).toLocaleString()} · 理財 ${Math.round(m.payRevolve).toLocaleString()} · 信貸 ${Math.round(m.payCredit).toLocaleString()}</div>
-              </div>
-              <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
-                ${m.badges.map(b => `<span class="badge ${b.cls}">${esc(b.text)}</span>`).join('')}
-              </div>
-            </div>
-            <div class="m-kv-grid cols-4" style="margin-bottom:8px;">
-              <div><div class="m-kv-lbl">實拿配息</div><div class="m-kv-val text-ok">${Math.round(m.netDiv).toLocaleString()}</div></div>
-              <div><div class="m-kv-lbl">貸款應繳</div><div class="m-kv-val">${Math.round(m.totalLoanPay).toLocaleString()}</div></div>
-              <div><div class="m-kv-lbl">淨現金流</div><div class="m-kv-val ${m.netCash >= 0 ? 'text-ok' : 'text-danger'}">${m.netCash >= 0 ? '+' : ''}${Math.round(m.netCash).toLocaleString()}</div></div>
-              <div><div class="m-kv-lbl">累計水庫</div><div class="m-kv-val">${(m.runningPool / 10000).toFixed(1)}萬</div></div>
-            </div>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <div class="progress-track" style="flex:1;"><div class="progress-fill" style="width:${Math.min(100, m.covPct).toFixed(0)}%;background:${m.covPct >= 100 ? 'var(--ok)' : 'var(--danger)'};"></div></div>
-              <span class="tnum" style="font-size:0.75rem;font-weight:800;">覆蓋 ${m.covPct.toFixed(0)}%</span>
-            </div>
+      <!-- LAYER 3A: Collapsible 12-Month Dual-Bar & Cash Pool Trend Chart (Default Collapsed) -->
+      <section class="card">
+        <button class="accordion-btn" data-toggle-acc="clashChart" type="button" aria-expanded="${isChartCollapsed ? 'false' : 'true'}">
+          <div class="accordion-head-main">
+            <div class="accordion-head-title">📈 ${clashRes.year} 配息 vs. 貸款 & 滾動水庫走勢圖</div>
+            <div class="accordion-head-sub tnum">全年覆蓋率 ${clashRes.annualCovPct.toFixed(1)}%｜年底水庫 ${fmtWan(clashRes.endingPool)}｜${esc(lv2Status)}</div>
           </div>
-        `).join('')}
-      </div>
+          <span class="accordion-toggle-pill">${isChartCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+        </button>
+        <div class="accordion-body ${isChartCollapsed ? 'collapsed' : ''}">
+          ${window.Charts.renderClashSvg(clashRes.months, clashRes.lv2Threshold, isCompact)}
+        </div>
+      </section>
 
-      <!-- Strategy 1: Dynamic Cash Reserve Dual-Line Waterfall & Dual-Shock Stress Test -->
+      <!-- LAYER 3B: Collapsible Strategy 1 — Dynamic Cash Reserve Dual-Line Waterfall & Dual-Shock Stress Test -->
       ${(() => {
         const wf = computed.waterfall;
         if (!wf) return '';
         const st = wf.stress;
+        const stressTag = st.runwayMonths === null ? '✅ 壓測仍正向覆蓋' : `水庫可撐 ${st.runwayMonths} 個月`;
         return `
-        <section class="card" style="margin-top:14px;">
-          <div class="card-head">
-            <div>
-              <h2 class="card-title">💧 現金水庫雙防線・配息瀑布分流與雙殺壓測</h2>
-              <div class="card-sub">Lv.1 生存線（${wf.lv1Months}個月貸款）× Lv.2 安全線（${wf.lv2Months}個月貸款）｜模擬「配息縮水＋央行升息」同時來襲</div>
-            </div>
-            <span class="badge ${wf.badgeClass}">${esc(wf.zoneLabel)}</span>
-          </div>
-
-          <div class="callout ${wf.zone === 'survival' ? 'danger' : (wf.zone === 'buffer' ? 'warn' : 'ok')}" style="margin-bottom:12px;">
-            <div style="min-width:0;">
-              <strong>目前總現金水庫 ${fmtNT(wf.totalCashReserve)}（可撐 ${wf.reserveMonths} 個月貸款｜備援 ${fmtNT(wf.backupPool)} + 戰情現金池 ${fmtNT(wf.stockCashPool)}）</strong>
-              <div style="font-size:0.79rem;color:var(--text-2);margin-top:3px;">${esc(wf.ruleDesc)}</div>
-            </div>
-          </div>
-
-          <div class="grid-2" style="margin-bottom:12px;">
-            <div class="kpi-card" style="box-shadow:none;background:var(--surface-2);">
-              <div class="kpi-lbl"><span>🛡️ Lv.1 生存防線 (${wf.lv1Months}個月)</span><strong class="tnum">${wf.lv1ProgressPct.toFixed(0)}%</strong></div>
-              <div class="tnum" style="font-weight:800;font-size:0.95rem;margin:4px 0 6px;">目標 ${fmtNT(wf.lv1Amt)}</div>
-              <div class="progress-track"><div class="progress-fill" style="width:${wf.lv1ProgressPct.toFixed(0)}%;background:${wf.lv1ProgressPct >= 100 ? 'var(--ok)' : 'var(--danger)'};"></div></div>
-            </div>
-            <div class="kpi-card" style="box-shadow:none;background:var(--surface-2);">
-              <div class="kpi-lbl"><span>💎 Lv.2 充裕安全線 (${wf.lv2Months}個月)</span><strong class="tnum">${wf.lv2ProgressPct.toFixed(0)}%</strong></div>
-              <div class="tnum" style="font-weight:800;font-size:0.95rem;margin:4px 0 6px;">目標 ${fmtNT(wf.lv2Amt)}${wf.surplusAboveLv2 > 0 ? `（超額 +${fmtNT(wf.surplusAboveLv2)}）` : ''}</div>
-              <div class="progress-track"><div class="progress-fill" style="width:${wf.lv2ProgressPct.toFixed(0)}%;background:${wf.lv2ProgressPct >= 100 ? 'var(--ok)' : 'var(--warn)'};"></div></div>
-            </div>
-          </div>
-
-          <div class="m-kv-grid cols-3" style="margin-bottom:14px;">
-            <div>
-              <div class="m-kv-lbl">本月結餘鎖入水庫 (${wf.split.toReservePct}%)</div>
-              <div class="m-kv-val text-brand">${fmtNT(wf.allocToReserve)}</div>
-            </div>
-            <div>
-              <div class="m-kv-lbl">滾入核心長抱艙 (${wf.split.toCorePct}%)</div>
-              <div class="m-kv-val text-ok">${fmtNT(wf.allocToCore)}</div>
-            </div>
-            <div>
-              <div class="m-kv-lbl">接回 / 還高利貸 (${wf.split.toOpportunityPct}%)</div>
-              <div class="m-kv-val">${fmtNT(wf.allocToOpportunity)}</div>
-            </div>
-          </div>
-
-          <div style="border-top:1px solid var(--border);padding-top:12px;">
-            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
-              <strong style="font-size:0.86rem;">🌪️ 極端雙殺壓力測試（高息 ETF 降息 × 央行升息）</strong>
-              <span class="badge ${st.stressSafe ? 'badge-ok' : 'badge-danger'}">${st.runwayMonths === null ? '✅ 壓測下仍正向覆蓋' : `水庫可撐 ${st.runwayMonths} 個月`}</span>
-            </div>
-
-            <div class="grid-2" style="margin-bottom:10px;">
-              <div>
-                <div style="font-size:0.74rem;color:var(--text-3);font-weight:700;margin-bottom:5px;">模擬配息縮水（目前 -${st.divHaircutPct}%）</div>
-                <div class="btn-row">
-                  ${[0, 15, 20, 30].map(p => `<button type="button" class="btn btn-sm ${st.divHaircutPct === p ? 'btn-primary' : ''}" data-set-strategy="divHaircutPct" data-val="${p}">${p === 0 ? '無縮水' : `打${10 - p / 10}折 (-${p}%)`}</button>`).join('')}
-                </div>
+        <section class="card">
+          <button class="accordion-btn" data-toggle-acc="clashWaterfall" type="button" aria-expanded="${isWaterfallCollapsed ? 'false' : 'true'}">
+            <div class="accordion-head-main">
+              <div class="accordion-head-title">
+                <span>💧 現金水庫雙防線・瀑布分流與雙殺壓測</span>
+                <span class="badge ${wf.badgeClass}">${esc(wf.zoneLabel)}</span>
               </div>
-              <div>
-                <div style="font-size:0.74rem;color:var(--text-3);font-weight:700;margin-bottom:5px;">模擬央行額外升息（目前 +${st.extraHikeSteps} 碼 / +${st.extraHikePct.toFixed(2)}%）</div>
-                <div class="btn-row">
-                  ${[0, 1, 2, 4].map(s => `<button type="button" class="btn btn-sm ${st.extraHikeSteps === s ? 'btn-primary' : ''}" data-set-strategy="extraHikeSteps" data-val="${s}">+${s} 碼</button>`).join('')}
-                </div>
+              <div class="accordion-head-sub tnum">總水庫 ${fmtWan(wf.totalCashReserve)}（可撐 ${wf.reserveMonths} 個月）｜雙殺壓測（-${st.divHaircutPct}% / +${st.extraHikeSteps}碼）：${esc(stressTag)}</div>
+            </div>
+            <span class="accordion-toggle-pill">${isWaterfallCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+          </button>
+
+          <div class="accordion-body ${isWaterfallCollapsed ? 'collapsed' : ''}">
+            <div class="callout ${wf.zone === 'survival' ? 'danger' : (wf.zone === 'buffer' ? 'warn' : 'ok')}" style="margin-bottom:12px;">
+              <div style="min-width:0;">
+                <strong>目前總現金水庫 ${fmtNT(wf.totalCashReserve)}（可撐 ${wf.reserveMonths} 個月貸款｜備援 ${fmtNT(wf.backupPool)} + 戰情現金池 ${fmtNT(wf.stockCashPool)}）</strong>
+                <div style="font-size:0.79rem;color:var(--text-2);margin-top:3px;">${esc(wf.ruleDesc)}</div>
               </div>
             </div>
 
-            <div class="m-kv-grid cols-4" style="margin-bottom:0;">
-              <div><div class="m-kv-lbl">壓測月配息</div><div class="m-kv-val">${fmtNT(st.stressedMonthlyDiv)}</div></div>
-              <div><div class="m-kv-lbl">壓測月繳款</div><div class="m-kv-val">${fmtNT(st.stressedMonthlyLoan)}</div></div>
-              <div><div class="m-kv-lbl">壓測月淨流</div><div class="m-kv-val ${st.stressedNetMonthly >= 0 ? 'text-ok' : 'text-danger'}">${st.stressedNetMonthly >= 0 ? '+' : ''}${fmtNT(st.stressedNetMonthly)}</div></div>
-              <div><div class="m-kv-lbl">壓測覆蓋率</div><div class="m-kv-val ${st.stressedCovPct >= 100 ? 'text-ok' : 'text-danger'}">${st.stressedCovPct.toFixed(1)}%</div></div>
+            <div class="grid-2" style="margin-bottom:12px;">
+              <div class="kpi-card" style="box-shadow:none;background:var(--surface-2);">
+                <div class="kpi-lbl"><span>🛡️ Lv.1 生存防線 (${wf.lv1Months}個月)</span><strong class="tnum">${wf.lv1ProgressPct.toFixed(0)}%</strong></div>
+                <div class="tnum" style="font-weight:800;font-size:0.95rem;margin:4px 0 6px;">目標 ${fmtNT(wf.lv1Amt)}</div>
+                <div class="progress-track"><div class="progress-fill" style="width:${wf.lv1ProgressPct.toFixed(0)}%;background:${wf.lv1ProgressPct >= 100 ? 'var(--ok)' : 'var(--danger)'};"></div></div>
+              </div>
+              <div class="kpi-card" style="box-shadow:none;background:var(--surface-2);">
+                <div class="kpi-lbl"><span>💎 Lv.2 充裕安全線 (${wf.lv2Months}個月)</span><strong class="tnum">${wf.lv2ProgressPct.toFixed(0)}%</strong></div>
+                <div class="tnum" style="font-weight:800;font-size:0.95rem;margin:4px 0 6px;">目標 ${fmtNT(wf.lv2Amt)}${wf.surplusAboveLv2 > 0 ? `（超額 +${fmtNT(wf.surplusAboveLv2)}）` : ''}</div>
+                <div class="progress-track"><div class="progress-fill" style="width:${wf.lv2ProgressPct.toFixed(0)}%;background:${wf.lv2ProgressPct >= 100 ? 'var(--ok)' : 'var(--warn)'};"></div></div>
+              </div>
+            </div>
+
+            <div class="m-kv-grid cols-3" style="margin-bottom:14px;">
+              <div>
+                <div class="m-kv-lbl">本月結餘鎖入水庫 (${wf.split.toReservePct}%)</div>
+                <div class="m-kv-val text-brand">${fmtNT(wf.allocToReserve)}</div>
+              </div>
+              <div>
+                <div class="m-kv-lbl">滾入核心長抱艙 (${wf.split.toCorePct}%)</div>
+                <div class="m-kv-val text-ok">${fmtNT(wf.allocToCore)}</div>
+              </div>
+              <div>
+                <div class="m-kv-lbl">接回 / 還高利貸 (${wf.split.toOpportunityPct}%)</div>
+                <div class="m-kv-val">${fmtNT(wf.allocToOpportunity)}</div>
+              </div>
+            </div>
+
+            <div style="border-top:1px solid var(--border);padding-top:12px;">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+                <strong style="font-size:0.86rem;">🌪️ 極端雙殺壓力測試（高息 ETF 降息 × 央行升息）</strong>
+                <span class="badge ${st.stressSafe ? 'badge-ok' : 'badge-danger'}">${esc(stressTag)}</span>
+              </div>
+
+              <div class="grid-2" style="margin-bottom:10px;">
+                <div>
+                  <div style="font-size:0.74rem;color:var(--text-3);font-weight:700;margin-bottom:5px;">模擬配息縮水（目前 -${st.divHaircutPct}%）</div>
+                  <div class="btn-row">
+                    ${[0, 15, 20, 30].map(p => `<button type="button" class="btn btn-sm ${st.divHaircutPct === p ? 'btn-primary' : ''}" data-set-strategy="divHaircutPct" data-val="${p}">${p === 0 ? '無縮水' : `打${10 - p / 10}折 (-${p}%)`}</button>`).join('')}
+                  </div>
+                </div>
+                <div>
+                  <div style="font-size:0.74rem;color:var(--text-3);font-weight:700;margin-bottom:5px;">模擬央行額外升息（目前 +${st.extraHikeSteps} 碼 / +${st.extraHikePct.toFixed(2)}%）</div>
+                  <div class="btn-row">
+                    ${[0, 1, 2, 4].map(s => `<button type="button" class="btn btn-sm ${st.extraHikeSteps === s ? 'btn-primary' : ''}" data-set-strategy="extraHikeSteps" data-val="${s}">+${s} 碼</button>`).join('')}
+                  </div>
+                </div>
+              </div>
+
+              <div class="m-kv-grid cols-4" style="margin-bottom:0;">
+                <div><div class="m-kv-lbl">壓測月配息</div><div class="m-kv-val">${fmtNT(st.stressedMonthlyDiv)}</div></div>
+                <div><div class="m-kv-lbl">壓測月繳款</div><div class="m-kv-val">${fmtNT(st.stressedMonthlyLoan)}</div></div>
+                <div><div class="m-kv-lbl">壓測月淨流</div><div class="m-kv-val ${st.stressedNetMonthly >= 0 ? 'text-ok' : 'text-danger'}">${st.stressedNetMonthly >= 0 ? '+' : ''}${fmtNT(st.stressedNetMonthly)}</div></div>
+                <div><div class="m-kv-lbl">壓測覆蓋率</div><div class="m-kv-val ${st.stressedCovPct >= 100 ? 'text-ok' : 'text-danger'}">${st.stressedCovPct.toFixed(1)}%</div></div>
+              </div>
             </div>
           </div>
         </section>
         `;
       })()}
+
+      <!-- LAYER 3C: Collapsible Clash Simulation Parameters (Positioned at Bottom, Default Collapsed) -->
+      <section class="card">
+        <button class="accordion-btn" data-toggle-acc="clashSettings" type="button" aria-expanded="${isSettingsCollapsed ? 'false' : 'true'}">
+          <div class="accordion-head-main">
+            <div class="accordion-head-title">⚙️ 對撞模擬參數設定</div>
+            <div class="accordion-head-sub tnum">${esc(modeLabel)}｜期初水庫 ${fmtWan(cfg.initialPool)}｜Lv.2 ${fmtWan(cfg.lv2Threshold)}｜${cfg.deductNhiInClash ? '含扣二代健保' : '未扣二代健保'}</div>
+          </div>
+          <span class="accordion-toggle-pill">${isSettingsCollapsed ? '▼ 展開' : '▲ 收合'}</span>
+        </button>
+
+        <div class="accordion-body ${isSettingsCollapsed ? 'collapsed' : ''}">
+          <div class="field-grid" style="grid-template-columns:repeat(auto-fit,minmax(160px,1fr));margin-bottom:10px;">
+            <div class="field">
+              <label>配息來源模式</label>
+              <select class="editable" data-divcfg="clashMode">
+                <option value="postActual" ${cfg.clashMode === 'postActual' ? 'selected' : ''}>換股後實領 (含2027/01雙領舊息)</option>
+                <option value="postNormal" ${cfg.clashMode === 'postNormal' ? 'selected' : ''}>換股後常態月配</option>
+                <option value="preSwap" ${cfg.clashMode === 'preSwap' ? 'selected' : ''}>換股前舊倉配息</option>
+              </select>
+            </div>
+            <div class="field">
+              <label>期初現金水庫 (元)</label>
+              <input type="number" step="10000" class="editable" value="${cfg.initialPool}" data-divcfg="initialPool" />
+            </div>
+            <div class="field">
+              <label>Lv.2 深熊防線門檻 (元)</label>
+              <input type="number" step="10000" class="editable" value="${cfg.lv2Threshold}" data-divcfg="lv2Threshold" />
+            </div>
+          </div>
+
+          <label class="check-label">
+            <input type="checkbox" ${cfg.deductNhiInClash ? 'checked' : ''} data-divcfg-bool="deductNhiInClash" />
+            對撞時先扣除預估二代健保補充保費 (2.11%)
+          </label>
+        </div>
+      </section>
     `;
   }
 

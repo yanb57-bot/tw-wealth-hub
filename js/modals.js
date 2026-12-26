@@ -1506,6 +1506,171 @@ window.Modals = (function () {
     });
   }
 
+  // =========================================================================
+  // 11. ANNUAL CLASH MONTH DETAIL BOTTOM SHEET (LAYERED DRILL-DOWN)
+  // =========================================================================
+  function openClashMonthModal(app, initialMonth) {
+    let month = Math.max(1, Math.min(12, parseInt(initialMonth, 10) || 1));
+
+    function renderClashSheet(body) {
+      const E = window.Engines;
+      const cfg = app.state.dividendConfig;
+      const divRes = E.computeDividendsAndTax(cfg);
+      const loanRes = E.computeLoans(app.state, divRes);
+      const clashRes = E.computeCashflowClash(app.state, divRes, loanRes);
+      const m = clashRes.months[month - 1];
+      if (!m) return;
+
+      const prevM = month === 1 ? 12 : month - 1;
+      const nextM = month === 12 ? 1 : month + 1;
+      const titleEl = document.getElementById('sheetTitle');
+      if (titleEl) titleEl.textContent = `💥 ${m.ym} 對撞明細`;
+
+      const totalPay = Math.max(1, m.totalLoanPay);
+      const homePct = (m.payHome / totalPay) * 100;
+      const revPct = (m.payRevolve / totalPay) * 100;
+      const credPct = (m.payCredit / totalPay) * 100;
+
+      // Per-loan payment breakdown for this exact year/month
+      const floatAdj = loanRes.rateAdj.totalFloatAdjPct;
+      const loanBreakdowns = (app.state.loans || [])
+        .filter(l => l.enabled)
+        .map(l => {
+          const r = E.computeLoanPaymentForMonth(l, clashRes.year, month, floatAdj);
+          return { l, pay: r.pay, graceEnded: r.graceEndedThisMonth, inGrace: r.inGrace };
+        })
+        .filter(x => x.pay > 0 || x.graceEnded)
+        .sort((a, b) => b.pay - a.pay);
+
+      const graceNames = loanBreakdowns.filter(x => x.graceEnded).map(x => `${x.l.id} ${x.l.name}`);
+      const lv2Reached = m.runningPool >= clashRes.lv2Threshold;
+
+      body.innerHTML = `
+        <div class="cal-sheet-nav">
+          <button type="button" class="btn btn-sm" id="mClashPrevBtn">◀ ${prevM} 月</button>
+          <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:center;">
+            ${m.badges.map(b => `<span class="badge ${b.cls}">${esc(b.text)}</span>`).join('')}
+          </div>
+          <button type="button" class="btn btn-sm" id="mClashNextBtn">${nextM} 月 ▶</button>
+        </div>
+
+        <div class="m-kv-grid cols-4" style="margin-bottom:10px;">
+          <div>
+            <div class="m-kv-lbl">實拿配息</div>
+            <div class="m-kv-val tnum text-ok">${fmtNT(m.netDiv)}</div>
+          </div>
+          <div>
+            <div class="m-kv-lbl">貸款應繳</div>
+            <div class="m-kv-val tnum">${fmtNT(m.totalLoanPay)}</div>
+          </div>
+          <div>
+            <div class="m-kv-lbl">當月淨流</div>
+            <div class="m-kv-val tnum ${m.netCash >= 0 ? 'text-ok' : 'text-danger'}">${fmtSign(m.netCash)}</div>
+          </div>
+          <div>
+            <div class="m-kv-lbl">累計水庫</div>
+            <div class="m-kv-val tnum">${(m.runningPool / 10000).toFixed(1)}萬</div>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;gap:8px;margin-bottom:12px;">
+          <div class="progress-track" style="flex:1;">
+            <div class="progress-fill" style="width:${Math.min(100, m.covPct).toFixed(0)}%;background:${m.covPct >= 100 ? 'var(--ok)' : 'var(--danger)'};"></div>
+          </div>
+          <span class="tnum" style="font-size:0.78rem;font-weight:800;">覆蓋 ${m.covPct.toFixed(1)}% · ${lv2Reached ? '💎 已達 Lv.2' : `距 Lv.2 ${fmtNT(Math.max(0, clashRes.lv2Threshold - m.runningPool))}`}</span>
+        </div>
+
+        ${graceNames.length ? `
+          <div class="callout warn" style="margin-bottom:12px;">
+            <div style="font-size:0.8rem;">
+              ⚠️ <strong>本月寬限期滿跳升：</strong>${esc(graceNames.join('、'))} 進入本息攤還期，月繳金額增加。
+            </div>
+          </div>
+        ` : ''}
+
+        <div style="font-size:0.8rem;font-weight:800;margin-bottom:6px;color:var(--text-2);">🟢 配息入帳拆解</div>
+        <div class="cal-etf-detail-row" style="margin-bottom:12px;border-left:3px solid var(--ok);">
+          <div class="cal-etf-detail-top">
+            <strong>預估總配息${m.hasJanBonus ? '（含1月雙領舊息）' : ''}</strong>
+            <strong class="tnum text-ok">${fmtNT(m.grossDiv)}</strong>
+          </div>
+          <div class="cal-etf-detail-sub tnum">
+            <span>預估二代健保：${fmtNT(m.estNhi)}（${cfg.deductNhiInClash ? '已於對撞扣除' : '僅參考未扣除'}）</span>
+            <span>實拿淨額 <strong class="text-ok">${fmtNT(m.netDiv)}</strong></span>
+          </div>
+        </div>
+
+        <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:4px;">
+          <strong style="font-size:0.8rem;color:var(--text-2);">🏦 貸款三類扣款拆解</strong>
+          <span class="text-muted tnum" style="font-size:0.74rem;">合計 ${fmtNT(m.totalLoanPay)}</span>
+        </div>
+
+        <div class="clash-loan-bar" title="一般房貸 ${homePct.toFixed(0)}% / 理財房貸 ${revPct.toFixed(0)}% / 信用貸款 ${credPct.toFixed(0)}%">
+          ${homePct > 0 ? `<div style="width:${homePct.toFixed(1)}%;background:var(--loan-home);"></div>` : ''}
+          ${revPct > 0 ? `<div style="width:${revPct.toFixed(1)}%;background:var(--loan-revolve);"></div>` : ''}
+          ${credPct > 0 ? `<div style="width:${credPct.toFixed(1)}%;background:var(--loan-credit);"></div>` : ''}
+        </div>
+
+        <div class="m-kv-grid cols-3" style="margin-bottom:12px;">
+          <div>
+            <div class="m-kv-lbl">一般房貸 (${homePct.toFixed(0)}%)</div>
+            <div class="m-kv-val tnum">${fmtNT(m.payHome)}</div>
+          </div>
+          <div>
+            <div class="m-kv-lbl">理財型房貸 (${revPct.toFixed(0)}%)</div>
+            <div class="m-kv-val tnum">${fmtNT(m.payRevolve)}</div>
+          </div>
+          <div>
+            <div class="m-kv-lbl">信用貸款 (${credPct.toFixed(0)}%)</div>
+            <div class="m-kv-val tnum">${fmtNT(m.payCredit)}</div>
+          </div>
+        </div>
+
+        ${loanBreakdowns.length ? `
+          <div style="font-size:0.78rem;font-weight:800;margin-bottom:6px;color:var(--text-2);">📄 本月逐筆貸款扣款（共 ${loanBreakdowns.length} 筆）</div>
+          <div class="m-list" style="gap:6px;">
+            ${loanBreakdowns.map(({ l, pay, graceEnded, inGrace }) => `
+              <div class="cal-etf-detail-row" style="${graceEnded ? 'border-color:var(--warn);' : ''}">
+                <div class="cal-etf-detail-top">
+                  <div style="min-width:0;">
+                    <span class="badge badge-brand">${esc(l.id)}</span>
+                    <strong>${esc(l.name)}</strong>
+                    ${graceEnded ? '<span class="badge badge-warn">寬限期滿</span>' : (inGrace ? '<span class="badge">寬限期</span>' : '')}
+                  </div>
+                  <strong class="tnum">${fmtNT(pay)}</strong>
+                </div>
+                <div class="cal-etf-detail-sub tnum">
+                  <span>${esc(l.type)} · 每月 ${l.payDay} 日扣款</span>
+                  <span>佔本月貸款 ${((pay / totalPay) * 100).toFixed(1)}%</span>
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+      `;
+
+      body.querySelector('#mClashPrevBtn').addEventListener('click', () => {
+        month = prevM;
+        renderClashSheet(body);
+      });
+      body.querySelector('#mClashNextBtn').addEventListener('click', () => {
+        month = nextM;
+        renderClashSheet(body);
+      });
+    }
+
+    open({
+      title: `💥 ${app.state.dividendConfig.clashYear}/${String(month).padStart(2, '0')} 對撞明細`,
+      bodyHtml: '',
+      footHtml: `<button type="button" class="btn btn-soft" id="mClashToDivCalBtn">🗓️ 看該月配息明細</button><button type="button" class="btn btn-primary" id="mClashCloseBtn">完成</button>`,
+      onMount(body, foot) {
+        renderClashSheet(body);
+        foot.querySelector('#mClashToDivCalBtn').addEventListener('click', () => openDividendMonthModal(app, month, app.state.dividendConfig.clashMode));
+        foot.querySelector('#mClashCloseBtn').addEventListener('click', close);
+      },
+    });
+  }
+
   return {
     open,
     close,
@@ -1521,5 +1686,6 @@ window.Modals = (function () {
     openDataHealthModal,
     openCalendarExportModal,
     openDividendMonthModal,
+    openClashMonthModal,
   };
 })();
