@@ -420,3 +420,43 @@ test('generateIcsCalendar emits valid RFC 5545 CRLF output, alarms, escaping, an
   assert.equal(icsNoAlarm.includes('BEGIN:VALARM'), false);
 });
 
+// =========================================================================
+// 9. Daily Price Change (Red Up / Green Down) & ETF Premium/Discount
+// =========================================================================
+test('calcDailyChange classifies up (text-up red), down (text-down green), and flat accurately', () => {
+  const up = E.calcDailyChange({ price: 89.25, prevClose: 87.05 });
+  assert.equal(up.direction, 'up');
+  assert.equal(up.cssClass, 'text-up');
+  assert.equal(up.change, 2.2);
+  assert.ok(Math.abs(up.changePct - (2.2 / 87.05) * 100) < 1e-6);
+
+  const down = E.calcDailyChange({ price: 25.8, prevClose: 26.2 });
+  assert.equal(down.direction, 'down');
+  assert.equal(down.cssClass, 'text-down');
+  assert.equal(down.change, -0.4);
+
+  const flat = E.calcDailyChange({ price: 50, prevClose: 50 });
+  assert.equal(flat.direction, 'flat');
+  assert.equal(flat.cssClass, '');
+});
+
+test('calcPremiumDiscount calculates live ETF premium/discount and warns on high premium', () => {
+  const prem = E.calcPremiumDiscount({ type: 'ETF', price: 89.25, nav: 89.07 });
+  assert.equal(prem.isPremium, true);
+  assert.equal(prem.pct, 0.2);
+  assert.equal(prem.label, '溢價 +0.20%');
+  assert.equal(prem.badgeClass, 'badge-warn');
+
+  const highPrem = E.calcPremiumDiscount({ type: 'ETF', price: 102, nav: 100 });
+  assert.equal(highPrem.badgeClass, 'badge-danger');
+
+  const disc = E.calcPremiumDiscount({ type: 'ETF', price: 26.16, nav: 26.27 });
+  assert.equal(disc.isDiscount, true);
+  assert.equal(disc.label, '折價 -0.42%');
+  assert.equal(disc.badgeClass, 'badge-ok');
+
+  // Regular individual stock has no ETF premium/discount
+  assert.equal(E.calcPremiumDiscount({ type: 'STOCK', price: 2120, nav: 2000 }), null);
+});
+
+

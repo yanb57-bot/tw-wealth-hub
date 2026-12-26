@@ -495,17 +495,23 @@ window.LiveSync = (function () {
       const fromGas = gasData?.symbols?.[code];
       const fromSnap = snap?.symbols?.[code];
       const fromDir = dir?.[code];
+      const fromNav = snap?.etfNavs?.[code]; // [nav, premPct, navTime]
+      const navExtra = Array.isArray(fromNav) && fromNav[0] > 0
+        ? { nav: Number(fromNav[0]), premiumDiscountPct: Number(fromNav[1]), navTime: fromNav[2] || '' }
+        : {};
 
       if (fromGas && fromGas.price) {
-        symbolDataMap[code] = { ...fromSnap, ...fromGas, source: 'GAS即時' };
+        symbolDataMap[code] = { ...navExtra, ...fromSnap, ...fromGas, source: 'GAS即時' };
       } else if (fromSnap && fromSnap.price) {
-        symbolDataMap[code] = { ...fromSnap };
+        symbolDataMap[code] = { ...navExtra, ...fromSnap };
       } else if (fromDir) {
         symbolDataMap[code] = {
+          ...navExtra,
           code, name: fromDir[0], market: fromDir[1], price: fromDir[2], prevClose: fromDir[3], source: 'TWSE/TPEx',
         };
         missingForFinMind.add(code);
       } else {
+        if (Object.keys(navExtra).length) symbolDataMap[code] = { code, ...navExtra };
         missingForFinMind.add(code);
       }
       if (deepFinMind && !fromGas) {
@@ -556,6 +562,14 @@ window.LiveSync = (function () {
       if (d.name && d.name !== s.code) s.name = d.name;
       if (d.market) s.market = d.market;
       if (d.ma20 > 0) s.ma20 = Number(d.ma20.toFixed(2));
+      if (d.high3m > 0) s.high3m = window.Engines.roundToTwTick(d.high3m, s.type);
+      if (d.nav > 0) {
+        s.nav = Number(d.nav);
+        s.premiumDiscountPct = d.premiumDiscountPct !== undefined && d.premiumDiscountPct !== null
+          ? Number(d.premiumDiscountPct)
+          : Number((((s.price - s.nav) / s.nav) * 100).toFixed(2));
+        if (d.navTime) s.navTime = d.navTime;
+      }
       s.priceSource = d.source || 'LIVE';
 
       const detSplit = Number(d.splitRatio) || 1;
@@ -564,13 +578,18 @@ window.LiveSync = (function () {
         s.splitDate = d.splitDate || '';
       }
 
+      // Live refHigh & H' update: track BOTH current price AND rolling 3-month high (high3m)
       const sr = Number(s.splitRatio) > 0 ? Number(s.splitRatio) : 1;
-      if (state.syncConfig.autoRaiseHigh && s.price > s.refHigh / sr) {
-        s.refHigh = window.Engines.roundToTwTick(s.price * sr, s.type);
+      const liveHigh = Math.max(s.price, Number(d.high3m) || 0);
+      if (state.syncConfig.autoRaiseHigh && liveHigh > 0) {
+        if (!(s.refHigh > 0) || liveHigh > s.refHigh / sr) {
+          s.refHigh = window.Engines.roundToTwTick(liveHigh * sr, s.type);
+        }
       }
 
       if (state.syncConfig.syncDividend && d.latestDiv !== undefined && d.latestDiv !== null) {
-        if (d.latestDiv > 0 && (!s.exDate || (d.lastExDate && d.lastExDate >= s.exDate))) {
+        const exCloseEnough = d.lastExDate && s.exDate && Math.abs(new Date(d.lastExDate) - new Date(s.exDate)) <= 4 * 86400000;
+        if (d.latestDiv > 0 && (!s.exDate || !d.lastExDate || d.lastExDate >= s.exDate || exCloseEnough)) {
           s.div = Number(d.latestDiv);
           if (d.lastExDate) s.exDate = d.lastExDate;
         }
@@ -637,11 +656,17 @@ window.LiveSync = (function () {
       updated.cbc = true;
     }
 
-    // TAIEX & Sync Metadata
-    const taiex = gasData?.taiex || snap?.taiex || null;
+    // TAIEX, TXF & US 4 Major Indices Metadata
+    const taiex = gasData?.taiex || snap?.marketIndices?.taiex || snap?.taiex || null;
     if (taiex) {
       state.syncConfig.taiex = taiex;
       updated.taiex = taiex;
+    }
+    if (snap?.marketIndices) {
+      state.syncConfig.marketIndices = {
+        ...snap.marketIndices,
+        taiex: taiex || snap.marketIndices.taiex,
+      };
     }
     state.syncConfig.marketStatus = snap?.marketStatus || '已同步';
     state.syncConfig.lastSyncTime = window.Defaults.nowTaipeiDisplay();

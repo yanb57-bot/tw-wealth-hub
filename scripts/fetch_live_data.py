@@ -663,6 +663,169 @@ def build_c54_info_for_symbol(code, name, twse_54c_map, fm_divs):
     return None
 
 
+def fetch_twse_etf_navs():
+    """Fetch real-time estimated NAV & premium/discount % for all TWSE/TPEx ETFs via TWSE MIS."""
+    nav_map = {}
+    try:
+        data = http_get_json("https://mis.twse.com.tw/stock/data/all_etf.txt", timeout=12)
+        for grp in (data.get("a1") or []):
+            for item in (grp.get("msgArray") or []):
+                code = str(item.get("a") or "").strip().upper()
+                if not code:
+                    continue
+                mkt_price = parse_float(item.get("e"))
+                nav = parse_float(item.get("f")) or parse_float(item.get("h"))
+                prem = parse_float(item.get("g"))
+                if prem is None and mkt_price and nav and nav > 0:
+                    prem = round(((mkt_price - nav) / nav) * 100, 2)
+                if nav and nav > 0:
+                    nav_map[code] = {
+                        "nav": round(nav, 4),
+                        "premiumDiscountPct": round(prem, 2) if prem is not None else 0.0,
+                        "mktPrice": round(mkt_price, 4) if mkt_price else None,
+                        "navDate": str(item.get("i") or "").strip(),
+                        "navTime": str(item.get("j") or "").strip(),
+                    }
+        print(f"[TWSE ETF NAV] fetched {len(nav_map)} ETF real-time NAV & premium/discount records")
+    except Exception as e:
+        print(f"[TWSE ETF NAV] error: {e}")
+    return nav_map
+
+
+def fetch_yahoo_index(symbol, label, short_label):
+    """Fetch an index quote (e.g., ^TWII, ^DJI, ^IXIC, ^GSPC, ^SOX) via Yahoo Finance v8 chart API."""
+    try:
+        q = urllib.parse.quote(symbol, safe="")
+        url = f"https://query1.finance.yahoo.com/v8/finance/chart/{q}?range=5d&interval=1d"
+        data = http_get_json(url, timeout=10)
+        res = (data.get("chart") or {}).get("result") or []
+        if not res:
+            return None
+        meta = res[0].get("meta") or {}
+        closes = [
+            parse_float(v)
+            for v in (((res[0].get("indicators") or {}).get("quote") or [{}])[0].get("close") or [])
+            if parse_float(v) is not None
+        ]
+        price = parse_float(meta.get("regularMarketPrice")) or (closes[-1] if closes else None)
+        # Note: chartPreviousClose on range=5d is the close 5 trading days ago; use closes[-2] for true 1-day prevClose!
+        prev_close = None
+        if len(closes) >= 2:
+            prev_close = closes[-2]
+        if not prev_close:
+            prev_close = parse_float(meta.get("previousClose")) or parse_float(meta.get("chartPreviousClose"))
+        if not price:
+            return None
+        prev_close = prev_close or price
+        chg = round(price - prev_close, 2)
+        chg_pct = round((chg / prev_close) * 100, 2) if prev_close else 0.0
+        ts = meta.get("regularMarketTime")
+        t_str = datetime.fromtimestamp(ts, TZ_TAIPEI).strftime("%m/%d %H:%M") if ts else ""
+        return {
+            "symbol": symbol,
+            "name": label,
+            "shortName": short_label,
+            "price": round(price, 2),
+            "prevClose": round(prev_close, 2),
+            "change": chg,
+            "changePct": chg_pct,
+            "time": t_str,
+        }
+    except Exception as e:
+        print(f"[Index {symbol}] error: {e}")
+        return None
+
+
+def fetch_txf_futures():
+    """Fetch Taiwan Index Futures front-month (台指期近一) via Yahoo TW Stock API, fallback TAIFEX OpenAPI."""
+    try:
+        url = "https://tw.stock.yahoo.com/_td-stock/api/resource/FinanceChartService.ApacLibraCharts;symbols=%5B%22WTX%26%22%5D;type=tick"
+        data = http_get_json(url, timeout=10)
+        if isinstance(data, list) and data:
+            meta = (data[0].get("chart") or {}).get("meta") or {}
+            price = parse_float(meta.get("regularMarketPrice"))
+            prev_close = parse_float(meta.get("chartPreviousClose")) or parse_float(meta.get("previousClose")) or price
+            if price and price > 0:
+                chg = round(price - prev_close, 2) if prev_close else 0.0
+                chg_pct = round((chg / prev_close) * 100, 2) if prev_close else 0.0
+                ts = meta.get("regularMarketTime")
+                t_str = datetime.fromtimestamp(ts, TZ_TAIPEI).strftime("%m/%d %H:%M") if ts else ""
+                return {
+                    "symbol": "WTX&",
+                    "name": "台指期近一",
+                    "shortName": "台指期",
+                    "price": round(price, 2),
+                    "prevClose": round(prev_close, 2),
+                    "change": chg,
+                    "changePct": chg_pct,
+                    "time": t_str,
+                }
+    except Exception as e:
+        print(f"[TXF Yahoo TW] error: {e}")
+
+    # Fallback: TAIFEX OpenAPI DailyMarketReportFut
+    try:
+        rows = http_get_json("https://openapi.taifex.com.tw/v1/DailyMarketReportFut", timeout=12)
+        tx_rows = [
+            r for r in rows
+            if str(r.get("Contract", "")).strip() == "TX"
+            and "/" not in str(r.get("ContractMonth(Week)", ""))
+            and parse_float(r.get("Last"))
+        ]
+        tx_rows.sort(key=lambda r: str(r.get("ContractMonth(Week)", "")))
+        if tx_rows:
+            r = tx_rows[0]
+            price = parse_float(r.get("Last"))
+            chg = parse_float(r.get("Change")) or 0.0
+            prev_close = round(price - chg, 2)
+            chg_pct = round((chg / prev_close) * 100, 2) if prev_close else 0.0
+            return {
+                "symbol": "TX",
+                "name": f"台指期 ({r.get('ContractMonth(Week)', '').strip()})",
+                "shortName": "台指期",
+                "price": round(price, 2),
+                "prevClose": prev_close,
+                "change": round(chg, 2),
+                "changePct": chg_pct,
+                "time": str(r.get("Date") or ""),
+            }
+    except Exception as e:
+        print(f"[TXF TAIFEX] error: {e}")
+    return None
+
+
+def fetch_market_indices(taiex_mis):
+    """Build unified global market indices bundle: TAIEX, TXF, DJI, IXIC, GSPC, SOX."""
+    taiex = None
+    if taiex_mis and taiex_mis.get("price"):
+        taiex = {
+            "symbol": "^TWII",
+            "name": "加權指數",
+            "shortName": "加權指數",
+            **taiex_mis,
+        }
+    else:
+        taiex = fetch_yahoo_index("^TWII", "加權指數", "加權指數")
+
+    txf = fetch_txf_futures()
+    dji = fetch_yahoo_index("^DJI", "道瓊工業", "道瓊")
+    ixic = fetch_yahoo_index("^IXIC", "那斯達克", "那斯達克")
+    gspc = fetch_yahoo_index("^GSPC", "標普500", "標普500")
+    sox = fetch_yahoo_index("^SOX", "費城半導體", "費半")
+
+    bundle = {
+        "taiex": taiex,
+        "txf": txf,
+        "dji": dji,
+        "ixic": ixic,
+        "gspc": gspc,
+        "sox": sox,
+    }
+    ok_list = [k for k, v in bundle.items() if v]
+    print(f"[Market Indices] fetched {len(ok_list)}/6 indices: {', '.join(ok_list)}")
+    return bundle
+
+
 def main():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     data_dir = os.path.join(root, "data")
@@ -670,6 +833,10 @@ def main():
 
     all_quotes = fetch_twse_tpex_all()
     mis_map, taiex = fetch_twse_mis(TRACKED_SYMBOLS, all_quotes)
+    etf_nav_map = fetch_twse_etf_navs()
+    market_indices = fetch_market_indices(taiex)
+    if not taiex and market_indices.get("taiex"):
+        taiex = market_indices["taiex"]
     upcoming_divs = fetch_twse_upcoming_dividends()
     twse_54c_map = fetch_twse_etf_54c()
     cbc = fetch_cbc_data()
@@ -718,6 +885,11 @@ def main():
             est_yield = round((latest_div * len(months) / price) * 100, 2)
 
         c54_info = build_c54_info_for_symbol(code, name, twse_54c_map, fm_divs)
+        nav_info = etf_nav_map.get(code)
+        nav_val = nav_info["nav"] if nav_info else None
+        prem_pct = nav_info["premiumDiscountPct"] if nav_info else None
+        if nav_val and price and prem_pct is None:
+            prem_pct = round(((price - nav_val) / nav_val) * 100, 2)
 
         symbols_data[code] = {
             "code": code,
@@ -727,6 +899,9 @@ def main():
             "prevClose": round(prev_close, 4) if prev_close else None,
             "ma20": round(ma20, 4) if ma20 else None,
             "high3m": round(high3m, 4) if high3m else None,
+            "nav": nav_val,
+            "premiumDiscountPct": prem_pct,
+            "navTime": nav_info["navTime"] if nav_info else "",
             "splitRatio": yh["splitRatio"] if yh else 1.0,
             "splitDate": yh["splitDate"] if yh else "",
             "latestDiv": latest_div if latest_div is not None else 0,
@@ -740,20 +915,28 @@ def main():
             "source": "TWSE即時" if (mis and mis.get("isLiveTrade")) else ("TWSE/TPEx收盤" if q else "Yahoo"),
         }
 
+    # Compact ETF NAV directory for all 360+ Taiwan ETFs: code -> [nav, premDiscountPct, navTime]
+    compact_etf_navs = {
+        c: [v["nav"], v["premiumDiscountPct"], v["navTime"]]
+        for c, v in etf_nav_map.items()
+    }
+
     # Determine market status (Taiwan time Mon-Fri 09:00-13:30)
     wd = NOW_TPE.weekday()
     hhmm = NOW_TPE.hour * 100 + NOW_TPE.minute
     market_open = (wd < 5) and (900 <= hhmm <= 1335)
 
     snapshot = {
-        "schemaVersion": 2,
+        "schemaVersion": 3,
         "updatedAt": NOW_TPE.isoformat(),
         "updatedAtDisplay": NOW_TPE.strftime("%Y/%m/%d %H:%M:%S"),
         "tradeDate": NOW_TPE.strftime("%Y-%m-%d"),
         "marketStatus": "盤中即時" if market_open else "盤後最新收盤",
         "taiex": taiex,
+        "marketIndices": market_indices,
         "cbc": cbc,
         "symbols": symbols_data,
+        "etfNavs": compact_etf_navs,
         "upcomingExDivs": upcoming_divs,
     }
 

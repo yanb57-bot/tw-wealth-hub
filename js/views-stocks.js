@@ -112,19 +112,26 @@ window.ViewsStocks = (function () {
               const hAdj = E.calcAdjustedHigh(s);
               const dd = E.getDrawdownPct(s);
               const sig = E.getStockSignal(s);
-              const priceCls = s.price >= (s.ma20 || s.price) ? 'text-up' : 'text-down';
+              const dc = E.calcDailyChange(s);
+              const pd = E.calcPremiumDiscount(s);
+              const priceCls = dc.cssClass;
+              const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
+              const chgSign = dc.change > 0 ? '+' : '';
+              const chgText = s.prevClose > 0 ? `${chgArrow} ${chgSign}${dc.change.toFixed(s.price >= 100 ? 1 : 2)} (${chgSign}${dc.changePct.toFixed(2)}%)` : '';
               return `<tr>
                 <td>
                   <div style="cursor:pointer" data-jump-stock="${esc(s.id)}" data-jump-sub="defense">
                     <strong>${esc(s.code)}</strong> ${esc(s.name)}
                     <span class="badge">${esc(s.type)}</span>
                     ${s.splitRatio !== 1 ? `<span class="badge badge-warn">÷${s.splitRatio}</span>` : ''}
+                    ${pd ? `<span class="badge ${pd.badgeClass}" title="即時預估淨值 ${pd.nav ? pd.nav.toFixed(2) : '—'}${pd.navTime ? ` (${pd.navTime})` : ''}">${esc(pd.label)}</span>` : ''}
                   </div>
-                  <div class="text-muted tnum" style="font-size:0.74rem;">${fmtNT(u.marketValue)} · ${esc(s.market)}</div>
+                  <div class="text-muted tnum" style="font-size:0.74rem;">${fmtNT(u.marketValue)} · ${esc(s.market)}${pd && pd.nav ? ` · 淨值 ${pd.nav.toFixed(2)}` : ''}</div>
                 </td>
                 <td class="r tnum">${s.shares.toLocaleString()}</td>
-                <td class="r" style="min-width:86px;">
+                <td class="r" style="min-width:104px;">
                   <input type="number" step="0.05" class="editable cell-input ${priceCls}" style="font-weight:800;" value="${s.price}" data-stock-inline="${esc(s.id)}" data-field="price" />
+                  ${chgText ? `<div class="tnum ${priceCls || 'text-muted'}" style="font-size:0.7rem;font-weight:700;margin-top:2px;">${chgText}</div>` : ''}
                 </td>
                 <td class="r" style="min-width:116px;">
                   <input type="number" step="0.05" class="editable cell-input" value="${s.avgCost}" data-stock-inline="${esc(s.id)}" data-field="avgCost" />
@@ -135,6 +142,7 @@ window.ViewsStocks = (function () {
                     <input type="number" step="0.05" class="editable cell-input" style="min-width:80px;" value="${s.refHigh}" title="區間高點 H" data-stock-inline="${esc(s.id)}" data-field="refHigh" />
                     <input type="number" step="0.5" class="editable cell-input" style="width:54px;flex-shrink:0;" value="${s.splitRatio}" title="分割倍數" data-stock-inline="${esc(s.id)}" data-field="splitRatio" />
                   </div>
+                  ${s.high3m > 0 ? `<div class="text-muted tnum" style="font-size:0.69rem;margin-top:2px;">3M高 ${E.fmtPrice(s.high3m, s.type)}</div>` : ''}
                 </td>
                 <td class="r" style="width:82px;">
                   <input type="number" step="0.001" class="editable cell-input" value="${s.div}" data-stock-inline="${esc(s.id)}" data-field="div" />
@@ -165,7 +173,12 @@ window.ViewsStocks = (function () {
         const hAdj = E.calcAdjustedHigh(s);
         const dd = E.getDrawdownPct(s);
         const sig = E.getStockSignal(s);
-        const priceCls = s.price >= (s.ma20 || s.price) ? 'text-up' : 'text-down';
+        const dc = E.calcDailyChange(s);
+        const pd = E.calcPremiumDiscount(s);
+        const priceCls = dc.cssClass;
+        const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
+        const chgSign = dc.change > 0 ? '+' : '';
+        const chgShort = s.prevClose > 0 ? `${chgArrow}${chgSign}${dc.changePct.toFixed(2)}%` : '';
         return `<div class="m-card">
           <div class="m-card-head">
             <div>
@@ -173,19 +186,28 @@ window.ViewsStocks = (function () {
                 <span>${esc(s.code)} ${esc(s.name)}</span>
                 <span class="badge">${esc(s.market)}</span>
                 ${s.splitRatio !== 1 ? `<span class="badge badge-warn">÷${s.splitRatio}</span>` : ''}
+                ${pd ? `<span class="badge ${pd.badgeClass}">${esc(pd.label)}</span>` : ''}
               </div>
               <div class="m-card-sub tnum">${s.shares.toLocaleString()}股 · 市值 ${fmtNT(u.marketValue)} · 分艙 ${s.corePct}/${s.defPct}/${s.gridPct}%</div>
             </div>
             <span class="badge ${sig.badgeClass}">${esc(sig.label)}</span>
           </div>
           <div class="m-kv-grid cols-4">
-            <div><div class="m-kv-lbl">現價</div><div class="m-kv-val ${priceCls}">${E.fmtPrice(s.price, s.type)}</div></div>
+            <div>
+              <div class="m-kv-lbl">即時現價</div>
+              <div class="m-kv-val ${priceCls}">${E.fmtPrice(s.price, s.type)}</div>
+              ${chgShort ? `<div class="tnum ${priceCls || 'text-muted'}" style="font-size:0.68rem;font-weight:700;">${chgShort}</div>` : ''}
+            </div>
             <div><div class="m-kv-lbl">均價</div><div class="m-kv-val">${E.fmtPrice(s.avgCost, s.type)}</div></div>
-            <div><div class="m-kv-lbl">還原 H'</div><div class="m-kv-val">${E.fmtPrice(hAdj, s.type)}</div></div>
+            <div>
+              <div class="m-kv-lbl">還原 H'</div>
+              <div class="m-kv-val">${E.fmtPrice(hAdj, s.type)}</div>
+              <div class="text-muted tnum" style="font-size:0.66rem;">高 ${E.fmtPrice(s.refHigh, s.type)}</div>
+            </div>
             <div><div class="m-kv-lbl">回檔%</div><div class="m-kv-val ${dd < 0 ? 'text-down' : 'text-up'}">${dd >= 0 ? '+' : ''}${dd.toFixed(1)}%</div></div>
           </div>
-          <div style="display:flex;justify-content:space-between;font-size:0.78rem;margin-bottom:10px;padding:0 2px;">
-            <span class="text-muted">20MA ${E.fmtPrice(s.ma20, s.type)} · 配息 ${s.div}</span>
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;font-size:0.76rem;margin-bottom:10px;padding:0 2px;">
+            <span class="text-muted tnum">20MA ${E.fmtPrice(s.ma20, s.type)} · 配息 ${s.div}${pd && pd.nav ? ` · 淨值 ${pd.nav.toFixed(2)}` : ''}</span>
             <span class="tnum ${u.pnl >= 0 ? 'text-up' : 'text-down'}" style="font-weight:800;">損益 ${fmtSign(u.pnl)} (${u.roiPct >= 0 ? '+' : ''}${u.roiPct.toFixed(1)}%)</span>
           </div>
           <div class="m-actions">

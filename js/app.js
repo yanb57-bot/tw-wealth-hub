@@ -94,6 +94,9 @@
         el.classList.toggle('active', el.dataset.navTab === tab);
       });
 
+      // Update Prominent 6-Index Global Market Bar
+      this.renderMarketIndices();
+
       // Update Live Ticker Strip
       this.renderTickerStrip(computed);
 
@@ -109,22 +112,57 @@
       else if (tab === 'ledger') mainEl.innerHTML = window.ViewsLedger.render(this.state, computed);
     },
 
+    renderMarketIndices() {
+      const grid = document.getElementById('marketGrid');
+      if (!grid) return;
+      const mi = this.state.syncConfig.marketIndices || {};
+      const taiex = mi.taiex || this.state.syncConfig.taiex || null;
+      const defs = [
+        { key: 'taiex', data: taiex, label: '加權指數', tag: '台股', isTw: true },
+        { key: 'txf', data: mi.txf || null, label: '台指期近一', tag: '期貨', isTw: true },
+        { key: 'dji', data: mi.dji || null, label: '道瓊工業', tag: '美股', isTw: false },
+        { key: 'ixic', data: mi.ixic || null, label: '那斯達克', tag: '美股', isTw: false },
+        { key: 'gspc', data: mi.gspc || null, label: '標普 500', tag: '美股', isTw: false },
+        { key: 'sox', data: mi.sox || null, label: '費城半導體', tag: '美股', isTw: false },
+      ];
+
+      grid.innerHTML = defs.map(item => {
+        const d = item.data;
+        if (!d || !(Number(d.price) > 0)) {
+          return `<div class="mkt-pill ${item.isTw ? 'tw-core' : ''}">
+            <div class="mkt-head"><span>${item.label}</span><span class="mkt-tag">${item.tag}</span></div>
+            <div class="mkt-val tnum text-muted">—</div>
+            <div class="mkt-chg text-muted">待同步</div>
+          </div>`;
+        }
+        const chg = Number(d.change) || 0;
+        const pct = Number(d.changePct) || 0;
+        const dir = chg > 1e-6 ? 'up' : (chg < -1e-6 ? 'down' : 'flat');
+        const cls = dir === 'up' ? 'text-up' : (dir === 'down' ? 'text-down' : 'text-muted');
+        const arrow = dir === 'up' ? '▲' : (dir === 'down' ? '▼' : '—');
+        const sign = chg > 0 ? '+' : '';
+        const priceStr = Number(d.price).toLocaleString(undefined, { minimumFractionDigits: item.key === 'txf' ? 0 : 2, maximumFractionDigits: 2 });
+        const chgStr = `${arrow} ${sign}${chg.toFixed(item.key === 'txf' ? 0 : 2)} (${sign}${pct.toFixed(2)}%)`;
+        return `<div class="mkt-pill ${dir} ${item.isTw ? 'tw-core' : ''}" title="${item.label}${d.time ? ` · 更新 ${d.time}` : ''}">
+          <div class="mkt-head"><span>${item.label}</span><span class="mkt-tag">${item.tag}</span></div>
+          <div class="mkt-val tnum ${cls}">${priceStr}</div>
+          <div class="mkt-chg tnum ${cls}">${chgStr}</div>
+        </div>`;
+      }).join('');
+    },
+
     renderTickerStrip(computed) {
       const el = document.getElementById('tickerInner');
       if (!el) return;
-      const taiex = this.state.syncConfig.taiex;
       const cbc = this.state.cbcOnline.history?.[0];
       const dh = computed.dataHealth;
-      const taiexHtml = taiex
-        ? `<span class="ticker-item tnum">加權指數 <strong class="${taiex.change >= 0 ? 'text-up' : 'text-down'}">${Number(taiex.price).toLocaleString()}</strong> <span class="${taiex.change >= 0 ? 'text-up' : 'text-down'}">(${taiex.change >= 0 ? '+' : ''}${taiex.change} / ${taiex.changePct >= 0 ? '+' : ''}${taiex.changePct}%)</span></span>`
-        : `<span class="ticker-item">台股整合戰情</span>`;
       const cbcHtml = cbc
-        ? `<span class="ticker-item tnum">央行重貼現率 <strong>${Number(cbc.rate).toFixed(3)}%</strong> (${cbc.date})</span>`
+        ? `<span class="ticker-item tnum">🏛️ 央行重貼現率 <strong>${Number(cbc.rate).toFixed(3)}%</strong> (${cbc.date})</span>`
         : '';
-      const covHtml = `<span class="ticker-item tnum">配息覆蓋率 <strong class="${computed.loanRes.coveragePct >= 100 ? 'text-ok' : 'text-danger'}">${computed.loanRes.coveragePct.toFixed(1)}%</strong></span>`;
+      const covHtml = `<span class="ticker-item tnum">💥 配息覆蓋率 <strong class="${computed.loanRes.coveragePct >= 100 ? 'text-ok' : 'text-danger'}">${computed.loanRes.coveragePct.toFixed(1)}%</strong></span>`;
       const healthChip = `<button type="button" class="health-chip ${dh.status}" data-action="open-health" title="點擊檢視資料新鮮度、54C 完整度與除息日診斷"><span class="health-dot"></span><span>${dh.status === 'ok' ? '資料健康' : `資料待檢(${dh.warningCount})`}</span></button>`;
       const syncHtml = `<div style="display:flex;align-items:center;gap:8px;white-space:nowrap;">${healthChip}<span class="text-muted tnum">${this.state.syncConfig.lastSyncTime ? `更新：${this.state.syncConfig.lastSyncTime}` : '開啟自動同步'}</span></div>`;
-      el.innerHTML = `<div class="ticker-group">${taiexHtml}${cbcHtml}${covHtml}</div>${syncHtml}`;
+      el.innerHTML = `<div class="ticker-group">${cbcHtml}${covHtml}</div>${syncHtml}`;
     },
 
     renderSyncPill(computed) {
