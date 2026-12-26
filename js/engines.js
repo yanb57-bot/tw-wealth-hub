@@ -2713,21 +2713,25 @@ window.Engines = (function () {
   }
 
   /**
-   * Aggregates today's truly actionable items across holdings, spiderweb, 7-day calendar,
-   * CBC rate changes, rebalancing drift, and backup reminder for Overview's Daily Action Center.
+   * Aggregates ALL today's actionable todos & suggested operations across holdings,
+   * spiderweb, 7-day calendar, annual clash deficits/grace ends, CBC rate changes,
+   * rebalancing drift, backup reminder, and data health, filtering out items the user
+   * marked done/deleted today.
    */
   function computeDailyActionCenter(state, computed, nowMs = Date.now()) {
-    const items = [];
+    const allItems = [];
     const now = Number.isFinite(nowMs) ? nowMs : Date.now();
     const nowParts = toTaipeiDateParts(new Date(now));
     const todayIso = formatYmdStr(nowParts.y, nowParts.m, nowParts.d);
     const in7DaysIso = addDaysToYmd(todayIso, 7);
+    const handledStockIds = new Set();
 
     // 1. Urgent Stock Defense / Reentry Triggers (Priority 10)
     (state?.stocks || []).forEach(s => {
       const stage = getStockStage(s, state?.stockLedger || []);
       if (stage.phase === 'defense' || stage.phase === 'reentry') {
-        items.push({
+        handledStockIds.add(s.id);
+        allItems.push({
           id: `stk-${stage.phase}-${s.id}`,
           priority: 10,
           severity: stage.phase === 'defense' ? 'danger' : 'brand',
@@ -2745,7 +2749,8 @@ window.Engines = (function () {
       // 2. Near-buy / Near-sell Spiderweb cues (Priority 20)
       const entry = calcSpiderwebEntrySignal(s, state?.stockLedger || []);
       if (entry.status === 'near_buy' || entry.status === 'near_sell') {
-        items.push({
+        handledStockIds.add(s.id);
+        allItems.push({
           id: `grid-${entry.status}-${s.id}`,
           priority: 20,
           severity: 'warn',
@@ -2757,19 +2762,55 @@ window.Engines = (function () {
           jumpStockId: s.id,
           jumpSub: 'spiderweb',
         });
+        return;
+      }
+
+      // 3. Spiderweb conflict / breakout / caution filter (Priority 25)
+      if (entry.status === 'pause_conflict' || entry.status === 'pause_break' || entry.status === 'caution_filter') {
+        handledStockIds.add(s.id);
+        allItems.push({
+          id: `grid-${entry.status}-${s.id}`,
+          priority: 25,
+          severity: 'warn',
+          badge: entry.compactLabel,
+          badgeClass: entry.badgeClass,
+          title: `${s.code} ${s.name}：${entry.statusTitle}`,
+          subtitle: entry.detailHint,
+          ctaLabel: '檢視蛛網',
+          jumpStockId: s.id,
+          jumpSub: 'spiderweb',
+        });
       }
     });
 
-    // 3. Upcoming 7-Day Ex-Dividend / Dividend Payout / Loan Payment Events (Priority 30)
+    // 3B. Remaining portfolio alerts (e.g., MA20 broken / grid break not already listed above)
+    (computed?.portSum?.alerts || []).forEach(a => {
+      if (handledStockIds.has(a.stockId)) return;
+      handledStockIds.add(a.stockId);
+      allItems.push({
+        id: `stk-alert-${a.stockId}-${a.sig?.type || 'warn'}`,
+        priority: 28,
+        severity: a.sig?.badgeClass === 'badge-danger' ? 'danger' : 'warn',
+        badge: a.sig?.label || '⚠️ 持股提醒',
+        badgeClass: a.sig?.badgeClass || 'badge-warn',
+        title: `${a.code} ${a.name}`,
+        subtitle: a.detail,
+        ctaLabel: '前往檢視',
+        jumpStockId: a.stockId,
+        jumpSub: a.targetSubTab || 'defense',
+      });
+    });
+
+    // 4. Upcoming 7-Day Ex-Dividend / Dividend Payout / Loan Payment Events (Priority 30-37)
     try {
       const calEvents = collectCalendarEvents(state, { baseDate: todayIso, monthsAhead: 2 });
       const soonEvents = calEvents.filter(ev => ev.date >= todayIso && ev.date <= in7DaysIso);
-      soonEvents.slice(0, 3).forEach((ev, idx) => {
+      soonEvents.forEach((ev, idx) => {
         const isLoan = ev.category === 'loan_pay' || ev.category === 'grace_end';
         const isEx = ev.category === 'ex_div';
         const daysDiff = Math.max(0, Math.round((Date.parse(ev.date + 'T00:00:00Z') - Date.parse(todayIso + 'T00:00:00Z')) / 86400000));
         const dayTag = daysDiff === 0 ? '今天' : (daysDiff === 1 ? '明天' : `${daysDiff}天後`);
-        items.push({
+        allItems.push({
           id: `cal-${ev.uid || idx}`,
           priority: 30 + daysDiff,
           severity: isLoan ? 'warn' : 'brand',
@@ -2786,12 +2827,12 @@ window.Engines = (function () {
       // Calendar collection is best-effort
     }
 
-    // 4. CBC Policy Rate Change (Priority 40)
+    // 5. CBC Policy Rate Change (Priority 40)
     const latestCbc = state?.cbcOnline?.history?.[0];
     const baseCbc = Number(state?.loanParams?.cbcBaseRate) || 0;
     if (latestCbc && Math.abs(Number(latestCbc.rate) - baseCbc) > 1e-6) {
       const diff = Number((Number(latestCbc.rate) - baseCbc).toFixed(3));
-      items.push({
+      allItems.push({
         id: 'cbc-diff',
         priority: 40,
         severity: 'warn',
@@ -2805,28 +2846,60 @@ window.Engines = (function () {
       });
     }
 
-    // 5. Rebalance Drift Alert (Priority 50)
-    const reb = computed?.rebalancePlan;
-    if (reb && reb.needsRebalance && Array.isArray(reb.actions) && reb.actions.length > 0) {
-      const firstAct = reb.actions[0];
-      items.push({
-        id: 'rebalance-drift',
-        priority: 50,
-        severity: 'info',
-        badge: `⚖️ 再平衡 (${reb.actions.length})`,
-        badgeClass: 'badge-brand',
-        title: `資產配置偏離達 ±${reb.thresholdPct}% 門檻`,
-        subtitle: `${firstAct.bucketLabel} ${firstAct.action === 'TRIM' ? '建議減碼' : '建議補齊'} NT$${Math.round(firstAct.amount).toLocaleString()}（${firstAct.filterNote}）`,
-        ctaLabel: '調整配置',
-        jumpTab: 'stocks',
-        jumpSub: 'rebalance',
+    // 6. Cashflow Clash Deficit Months & Grace Period Ending (Priority 44-46)
+    const clashRes = computed?.clashRes;
+    if (clashRes && clashRes.deficitMonths > 0) {
+      allItems.push({
+        id: `clash-deficit-${clashRes.year}`,
+        priority: 44,
+        severity: 'danger',
+        badge: `🔴 ${clashRes.year} 缺口 ${clashRes.deficitMonths} 月`,
+        badgeClass: 'badge-danger',
+        title: `${clashRes.year} 年度配息對撞出現缺口月`,
+        subtitle: `全年覆蓋率 ${Number(clashRes.annualCovPct || 0).toFixed(1)}%，年底水庫預估 NT$${Math.round(clashRes.endingPool || 0).toLocaleString()}，建議檢視水庫配置。`,
+        ctaLabel: '檢視對撞',
+        jumpTab: 'clash',
+        jumpSub: 'clash',
+      });
+    }
+    if (clashRes && Array.isArray(clashRes.graceEndEvents) && clashRes.graceEndEvents.length > 0) {
+      allItems.push({
+        id: `clash-grace-${clashRes.year}`,
+        priority: 46,
+        severity: 'warn',
+        badge: '⚠️ 寬限期滿',
+        badgeClass: 'badge-warn',
+        title: `${clashRes.year} 年將有貸款進入本息攤還`,
+        subtitle: clashRes.graceEndEvents.slice(0, 3).join('、'),
+        ctaLabel: '檢視對撞',
+        jumpTab: 'clash',
+        jumpSub: 'clash',
       });
     }
 
-    // 6. Backup Reminder (Priority 60)
+    // 7. Rebalance Drift Suggestions — surface ALL drift actions (Priority 50)
+    const reb = computed?.rebalancePlan;
+    if (reb && reb.needsRebalance && Array.isArray(reb.actions) && reb.actions.length > 0) {
+      reb.actions.forEach((act, idx) => {
+        allItems.push({
+          id: `rebalance-drift-${act.bucketId || idx}`,
+          priority: 50 + idx * 0.1,
+          severity: 'info',
+          badge: `⚖️ 再平衡`,
+          badgeClass: 'badge-brand',
+          title: `${act.bucketLabel} ${act.action === 'TRIM' ? '超配建議減碼' : '低配建議補齊'} NT$${Math.round(act.amount).toLocaleString()}`,
+          subtitle: `${act.filterNote}（門檻 ±${reb.thresholdPct}%）`,
+          ctaLabel: '調整配置',
+          jumpTab: 'stocks',
+          jumpSub: 'rebalance',
+        });
+      });
+    }
+
+    // 8. Backup Reminder (Priority 60)
     const backup = computed?.backupReminder || computeBackupReminder(state, now);
     if (backup.needsBackup) {
-      items.push({
+      allItems.push({
         id: 'backup-reminder',
         priority: 60,
         severity: 'warn',
@@ -2839,11 +2912,38 @@ window.Engines = (function () {
       });
     }
 
-    items.sort((a, b) => a.priority - b.priority);
+    // 9. Data Health Warnings (Priority 70)
+    const dh = computed?.dataHealth;
+    if (dh && dh.status !== 'ok' && dh.warningCount > 0) {
+      allItems.push({
+        id: `data-health-${dh.status}`,
+        priority: 70,
+        severity: dh.status === 'danger' ? 'danger' : 'warn',
+        badge: `🩺 資料待檢 (${dh.warningCount})`,
+        badgeClass: dh.status === 'danger' ? 'badge-danger' : 'badge-warn',
+        title: `偵測到 ${dh.warningCount} 項行情／配息資料待檢查`,
+        subtitle: (dh.items || []).slice(0, 2).map(x => x.title).join(' · '),
+        ctaLabel: '查看診斷',
+        action: 'open-health',
+      });
+    }
+
+    allItems.sort((a, b) => a.priority - b.priority);
+
+    // Filter out items marked done/deleted for today
+    const dismissedState = state?.ui?.dismissedActions;
+    const dismissedSet = (dismissedState && dismissedState.date === todayIso && Array.isArray(dismissedState.ids))
+      ? new Set(dismissedState.ids.map(String))
+      : new Set();
+
+    const items = allItems.filter(x => !dismissedSet.has(x.id));
+    const dismissedCount = allItems.length - items.length;
     const urgentCount = items.filter(x => x.severity === 'danger' || x.severity === 'warn').length;
 
     return {
       items,
+      allItems,
+      dismissedCount,
       urgentCount,
       totalCount: items.length,
       allClear: items.length === 0,

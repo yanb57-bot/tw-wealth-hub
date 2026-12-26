@@ -806,9 +806,9 @@ test('computeDailyActionCenter aggregates prioritized actions and returns allCle
     stocks: [
       {
         id: 's1', code: '0050', name: '元大台灣50', type: 'ETF',
-        shares: 10000, avgCost: 90, price: 102, refHigh: 103, ma20: 100, ma60: 96, ma240: 88, nav: 102,
+        shares: 10000, avgCost: 90, price: 103.5, refHigh: 103, ma20: 100, ma60: 96, ma240: 88, nav: 103.5,
         div: 0, splitRatio: 1, corePct: 50, defPct: 30, gridPct: 20, defenseModel: 'standard',
-        grid: { upper: 108, lower: 98, count: 4, sharesPerGrid: 500, discount: 0.28, minFee: 1 },
+        grid: { upper: 111, lower: 99, count: 4, sharesPerGrid: 500, discount: 0.28, minFee: 1 },
       },
     ],
     stockLedger: [],
@@ -822,7 +822,7 @@ test('computeDailyActionCenter aggregates prioritized actions and returns allCle
   assert.equal(calmRes.allClear, true);
   assert.equal(calmRes.totalCount, 0);
 
-  // Busy state: defense stock + CBC diff + rebalance drift + overdue backup
+  // Busy state: defense stock + CBC diff + clash deficit + rebalance drift + overdue backup + data health
   const busyState = {
     ...calmState,
     stocks: [
@@ -832,19 +832,42 @@ test('computeDailyActionCenter aggregates prioritized actions and returns allCle
     syncConfig: { lastBackupAt: '', lastDataEditAt: new Date(now - 3600000).toISOString() },
   };
   const busyComputed = {
+    clashRes: { year: 2027, deficitMonths: 2, annualCovPct: 92.5, endingPool: 180000, graceEndEvents: ['L01 房貸'] },
+    dataHealth: { status: 'warn', warningCount: 1, items: [{ title: '缺少 54C 占比' }] },
     rebalancePlan: {
       needsRebalance: true,
       thresholdPct: 5,
-      actions: [{ bucketLabel: '科技成長', action: 'TRIM', amount: 50000, filterNote: '超配減碼' }],
+      actions: [
+        { bucketId: 'growth', bucketLabel: '科技成長', action: 'TRIM', amount: 50000, filterNote: '超配減碼' },
+        { bucketId: 'dividend', bucketLabel: '高息防禦', action: 'ADD', amount: 50000, filterNote: '低配補齊' },
+      ],
     },
   };
   const busyRes = E.computeDailyActionCenter(busyState, busyComputed, now);
   assert.equal(busyRes.allClear, false);
-  assert.ok(busyRes.totalCount >= 4);
+  assert.ok(busyRes.totalCount >= 8);
   assert.equal(busyRes.items[0].jumpStockId, 's1'); // Defense is highest priority
   assert.ok(busyRes.items.some(x => x.id === 'cbc-diff'));
-  assert.ok(busyRes.items.some(x => x.id === 'rebalance-drift'));
+  assert.ok(busyRes.items.some(x => x.id === 'clash-deficit-2027'));
+  assert.ok(busyRes.items.some(x => x.id === 'clash-grace-2027'));
+  assert.ok(busyRes.items.some(x => x.id === 'rebalance-drift-growth'));
+  assert.ok(busyRes.items.some(x => x.id === 'rebalance-drift-dividend'));
   assert.ok(busyRes.items.some(x => x.action === 'quick-backup-json'));
+  assert.ok(busyRes.items.some(x => x.action === 'open-health'));
+
+  // Dismissing items for today hides them immediately; next day resets cleanly
+  const dismissedState = {
+    ...busyState,
+    ui: { dismissedActions: { date: busyRes.todayIso, ids: ['cbc-diff', 'clash-deficit-2027'] } },
+  };
+  const afterDismiss = E.computeDailyActionCenter(dismissedState, busyComputed, now);
+  assert.equal(afterDismiss.dismissedCount, 2);
+  assert.equal(afterDismiss.totalCount, busyRes.totalCount - 2);
+  assert.equal(afterDismiss.items.some(x => x.id === 'cbc-diff'), false);
+
+  const nextDayRes = E.computeDailyActionCenter(dismissedState, busyComputed, now + 86400000);
+  assert.equal(nextDayRes.dismissedCount, 0);
+  assert.equal(nextDayRes.items.some(x => x.id === 'cbc-diff'), true);
 });
 
 

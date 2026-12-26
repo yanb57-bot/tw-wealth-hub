@@ -493,6 +493,28 @@
 
       // Delegated clicks across whole document
       document.addEventListener('click', e => {
+        const dismissBtn = e.target.closest('[data-dismiss-action-item]');
+        if (dismissBtn) {
+          e.stopPropagation();
+          const itemId = String(dismissBtn.dataset.dismissActionItem || '').trim();
+          if (itemId) {
+            const todayIso = window.Defaults.todayTaipei();
+            const cur = this.state.ui.dismissedActions || { date: '', ids: [] };
+            const ids = cur.date === todayIso && Array.isArray(cur.ids) ? [...cur.ids] : [];
+            if (!ids.includes(itemId)) ids.push(itemId);
+            this.state.ui.dismissedActions = { date: todayIso, ids };
+            this.saveAndRender(false);
+            this.toast('✓ 已標記完成並從今日行動清單刪除', 'ok', '↩ 復原', () => {
+              const latest = this.state.ui.dismissedActions;
+              if (latest && latest.date === todayIso) {
+                latest.ids = latest.ids.filter(x => x !== itemId);
+                this.saveAndRender(false);
+              }
+            });
+          }
+          return;
+        }
+
         const navBtn = e.target.closest('[data-nav-tab]');
         if (navBtn) {
           this.state.ui.activeTab = navBtn.dataset.navTab;
@@ -850,6 +872,11 @@
           break;
         case 'quick-backup-json':
           this.exportJson();
+          break;
+        case 'restore-dismissed-actions':
+          this.state.ui.dismissedActions = { date: '', ids: [] };
+          this.saveAndRender(false);
+          this.toast('↺ 已恢復今日所有待辦顯示', 'ok');
           break;
         case 'open-health':
           window.Modals.openDataHealthModal(this);
