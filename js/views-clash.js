@@ -619,6 +619,11 @@ window.ViewsClash = (function () {
               const isExp = expEtfSet.has(e.code);
               const singleAmt = Math.round((Number(e.lots) || 0) * 1000 * (Number(e.divPerShare) || 0));
               const c54Label = e.c54Pct != null ? `${e.c54Pct.toFixed(1)}%` : `${cfg.c54RatioPct}%(預設)`;
+              const matchedStock = (state.stocks || []).find(s => s.code === e.code) || null;
+              const trf = window.Engines.calcTotalReturnAndFill(e, state.stockLedger || [], matchedStock);
+              const tr = trf.totalReturn;
+              const fl = trf.fill;
+              const fillBarPct = fl.progressPct !== null ? Math.max(fl.status === 'underwater' ? 6 : 0, Math.min(100, Math.round(fl.progressPct))) : 0;
               return `<div class="m-card collapsible ${isExp ? 'expanded' : ''}" style="box-shadow:none;background:var(--surface-2);">
                 <button type="button" class="m-card-toggle" data-toggle-etf-card="${esc(e.code)}" aria-expanded="${isExp ? 'true' : 'false'}">
                   <div class="m-card-head" style="margin-bottom:0;align-items:center;">
@@ -627,8 +632,11 @@ window.ViewsClash = (function () {
                         <span>${esc(e.code)} ${esc(e.name)}</span>
                         <span class="badge badge-brand">${freqLabel(e.months)}</span>
                         ${e.isJanOldBonus ? '<span class="badge badge-warn">1月雙領</span>' : ''}
+                        ${fl.status !== 'none' ? `<span class="badge ${fl.badgeClass}">${esc(fl.shortLabel)}</span>` : ''}
                       </div>
-                      <div class="m-card-sub tnum">${e.lots}張 × ${e.divPerShare}元 · 54C ${c54Label}${e.estYieldPct ? ` · 殖利率 ${e.estYieldPct}%` : ''}</div>
+                      <div class="m-card-sub tnum">
+                        ${e.lots}張 × ${e.divPerShare}元 · 54C ${c54Label}${tr.hasHoldingBasis ? ` · 含息 <strong class="${tr.totalReturnAmt >= 0 ? 'text-up' : 'text-down'}">${tr.totalReturnPct >= 0 ? '+' : ''}${tr.totalReturnPct.toFixed(1)}%</strong>` : (tr.estAnnualYieldPct > 0 ? ` · 年殖利率 ${tr.estAnnualYieldPct.toFixed(1)}%` : '')}
+                      </div>
                     </div>
                     <div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">
                       <span class="tnum text-ok" style="font-size:0.84rem;font-weight:800;">${fmtNT(singleAmt)}</span>
@@ -639,6 +647,32 @@ window.ViewsClash = (function () {
 
                 ${isExp ? `
                   <div class="m-card-detail" style="padding-top:10px;border-top:1px dashed var(--border);">
+                    <div class="tr-fill-box" style="background:var(--surface);">
+                      <div class="tr-fill-head">
+                        <strong style="font-size:0.76rem;">🔄 實質含息總報酬 & 填息進度</strong>
+                        <span class="badge ${fl.badgeClass}">${esc(fl.shortLabel)}</span>
+                      </div>
+                      ${tr.hasHoldingBasis ? `
+                        <div class="tr-fill-metrics tnum">
+                          <span>價差 <strong class="${tr.pricePnl >= 0 ? 'text-up' : 'text-down'}">${tr.priceRoiPct >= 0 ? '+' : ''}${tr.priceRoiPct.toFixed(1)}%</strong> ＋ 息 <strong class="text-ok">+${tr.divYieldOnCostPct.toFixed(1)}%</strong></span>
+                          <span class="${tr.totalReturnAmt >= 0 ? 'text-up' : 'text-down'}" style="font-weight:800;">含息 ${tr.totalReturnPct >= 0 ? '+' : ''}${tr.totalReturnPct.toFixed(1)}% (${fmtSign(tr.totalReturnAmt)})</span>
+                        </div>
+                        <div class="tr-fill-note tnum" style="margin-bottom:${fl.progressPct !== null ? '6px' : '2px'};">
+                          ${esc(tr.divSourceLabel)} ${fmtNT(tr.divCash)} · 近1年每股 $${tr.trailingDivPerShare.toFixed(2)}（殖利率 ${tr.estAnnualYieldPct.toFixed(1)}%）
+                        </div>
+                      ` : `
+                        <div class="tr-fill-note tnum" style="margin-bottom:${fl.progressPct !== null ? '6px' : '2px'};">
+                          近1年每股配息 $${tr.trailingDivPerShare.toFixed(2)}（預估年殖利率 ${tr.estAnnualYieldPct.toFixed(1)}%）｜若同時加入「台股戰情」持股即可連動計算含息總報酬
+                        </div>
+                      `}
+                      ${fl.progressPct !== null ? `
+                        <div class="tr-fill-bar-wrap">
+                          <div class="tr-fill-bar"><div class="tr-fill-bar-fill ${esc(fl.status)}" style="width:${fillBarPct}%;"></div></div>
+                          <div class="tr-fill-note tnum">${esc(fl.detailText)}</div>
+                        </div>
+                      ` : `<div class="tr-fill-note tnum">${esc(fl.detailText)}</div>`}
+                    </div>
+
                     <div class="field-grid" style="gap:8px;margin-bottom:8px;">
                       <div class="field">
                         <label>原倉張數</label>

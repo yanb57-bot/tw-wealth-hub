@@ -128,6 +128,8 @@ window.Defaults = (function () {
         marketStatus: '',
         taiex: null,
         marketIndices: null,
+        lastBackupAt: '',
+        lastDataEditAt: '',
       },
 
       // Safe Investment & Risk-Control Strategy Config
@@ -329,6 +331,9 @@ window.Defaults = (function () {
       navTime: String(s.navTime || ''),
       div: Math.max(0, Number(s.div) || 0),
       exDate: String(s.exDate || ''),
+      preExClose: s.preExClose !== null && s.preExClose !== undefined && Number.isFinite(Number(s.preExClose)) && Number(s.preExClose) > 0 ? Number(s.preExClose) : null,
+      annualDivPerShare: s.annualDivPerShare !== null && s.annualDivPerShare !== undefined && Number.isFinite(Number(s.annualDivPerShare)) && Number(s.annualDivPerShare) >= 0 ? Number(s.annualDivPerShare) : null,
+      fillStatus: s.fillStatus && typeof s.fillStatus === 'object' ? { ...s.fillStatus } : null,
       splitRatio: Number(s.splitRatio) > 0 ? Number(s.splitRatio) : 1,
       splitDate: String(s.splitDate || ''),
       corePct,
@@ -388,6 +393,9 @@ window.Defaults = (function () {
       lastPayDate: String(e.lastPayDate || ''),
       lastPrice: Number(e.lastPrice) || 0,
       estYieldPct: Number(e.estYieldPct) || 0,
+      preExClose: e.preExClose !== null && e.preExClose !== undefined && Number.isFinite(Number(e.preExClose)) && Number(e.preExClose) > 0 ? Number(e.preExClose) : null,
+      annualDivPerShare: e.annualDivPerShare !== null && e.annualDivPerShare !== undefined && Number.isFinite(Number(e.annualDivPerShare)) && Number(e.annualDivPerShare) >= 0 ? Number(e.annualDivPerShare) : null,
+      fillStatus: e.fillStatus && typeof e.fillStatus === 'object' ? { ...e.fillStatus } : null,
       source: String(e.source || '預設'),
       history: Array.isArray(e.history) ? e.history.slice(0, 8) : [],
       c54Pct: Number.isFinite(c54Pct) ? c54Pct : null,

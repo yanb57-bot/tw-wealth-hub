@@ -53,7 +53,10 @@
       }
     },
 
-    saveAndRender() {
+    saveAndRender(markDataEdit = true) {
+      if (markDataEdit && this.state && this.state.syncConfig) {
+        this.state.syncConfig.lastDataEditAt = new Date().toISOString();
+      }
       this.saveState();
       this.render();
     },
@@ -90,7 +93,11 @@
       const waterfall = E.computeWaterfallAndStress(this.state, divRes, loanRes, portSum);
       const carrySpread = E.computeCarrySpreadDecision(this.state, divRes, loanRes, portSum);
       const rebalancePlan = E.computeRebalancePlan(this.state, portSum);
-      return { portSum, divRes, loanRes, clashRes, dataHealth, waterfall, carrySpread, rebalancePlan };
+      const backupReminder = E.computeBackupReminder(this.state);
+      const actionCenter = E.computeDailyActionCenter(this.state, {
+        portSum, divRes, loanRes, clashRes, dataHealth, waterfall, carrySpread, rebalancePlan, backupReminder,
+      });
+      return { portSum, divRes, loanRes, clashRes, dataHealth, waterfall, carrySpread, rebalancePlan, backupReminder, actionCenter };
     },
 
     render() {
@@ -108,8 +115,12 @@
       // Update Live Ticker Strip
       this.renderTickerStrip(computed);
 
-      // Update Sync Pill
+      // Update Sync Pill & Settings Backup Reminder Dot
       this.renderSyncPill(computed);
+      const bDot = document.getElementById('settingsBackupDot');
+      if (bDot) {
+        bDot.style.display = computed.backupReminder?.needsBackup ? 'block' : 'none';
+      }
 
       // Render Active Tab View
       const mainEl = document.getElementById('appMain');
@@ -195,7 +206,7 @@
       try {
         const res = await window.LiveSync.syncAllLive(this.state, { deepFinMind, force54c });
         this.lastSyncMs = Date.now();
-        this.saveAndRender();
+        this.saveAndRender(false);
         if (!silent) {
           this.toast(`✅ 已更新 ${res.stocks} 檔持股、${res.etfs} 檔配息、${res.c54Count} 檔 54C 占比${res.cbc ? '與央行最新利率' : ''}（${res.source}）`, 'ok');
         }
@@ -304,6 +315,10 @@
     },
 
     exportJson() {
+      const nowIso = new Date().toISOString();
+      if (this.state && this.state.syncConfig) {
+        this.state.syncConfig.lastBackupAt = nowIso;
+      }
       const safeClone = JSON.parse(JSON.stringify(this.state));
       // Do not leak personal tokens in default export unless user kept them empty
       const blob = new Blob([JSON.stringify(safeClone, null, 2)], { type: 'application/json;charset=utf-8' });
@@ -312,7 +327,8 @@
       a.download = `台股戰情貸款總控_備份_${window.Defaults.todayTaipei()}.json`;
       a.click();
       URL.revokeObjectURL(a.href);
-      this.toast('已下載完整 JSON 備份檔', 'ok');
+      this.saveAndRender(false);
+      this.toast('✅ 已下載完整 JSON 備份檔並更新備份時間', 'ok');
     },
 
     importJsonFile(file, onDone) {
@@ -325,7 +341,7 @@
           this.loanUndoStack = [];
           this.applyTheme();
           this.setupAutoRefresh();
-          this.saveAndRender();
+          this.saveAndRender(false);
           if (typeof onDone === 'function') onDone();
           this.toast(`✅ 成功匯入${kind}`, 'ok');
         } catch (err) {
@@ -364,7 +380,7 @@
       this.state = window.Defaults.createDefaultState();
       this.loanUndoStack = [];
       this.applyTheme();
-      this.saveAndRender();
+      this.saveAndRender(false);
       this.toast('已還原預設資料，正在同步最新行情…', 'ok');
       this.triggerSync(false, true);
     },
@@ -480,7 +496,7 @@
         const navBtn = e.target.closest('[data-nav-tab]');
         if (navBtn) {
           this.state.ui.activeTab = navBtn.dataset.navTab;
-          this.saveAndRender();
+          this.saveAndRender(false);
           window.scrollTo({ top: 0, behavior: 'smooth' });
           return;
         }
@@ -488,7 +504,7 @@
         const subBtn = e.target.closest('[data-subtab-group]');
         if (subBtn) {
           this.state.ui.subTabs[subBtn.dataset.subtabGroup] = subBtn.dataset.subtab;
-          this.saveAndRender();
+          this.saveAndRender(false);
           return;
         }
 
@@ -497,7 +513,7 @@
           this.state.ui.selectedStockId = jumpStock.dataset.jumpStock;
           this.state.ui.activeTab = 'stocks';
           this.state.ui.subTabs.stocks = jumpStock.dataset.jumpSub || 'defense';
-          this.saveAndRender();
+          this.saveAndRender(false);
           window.scrollTo({ top: 0, behavior: 'smooth' });
           return;
         }
@@ -509,7 +525,7 @@
           if (jumpTab.dataset.jumpSub && this.state.ui.subTabs[t] !== undefined) {
             this.state.ui.subTabs[t] = jumpTab.dataset.jumpSub;
           }
-          this.saveAndRender();
+          this.saveAndRender(false);
           window.scrollTo({ top: 0, behavior: 'smooth' });
           return;
         }
@@ -518,7 +534,7 @@
         if (accBtn) {
           const k = accBtn.dataset.toggleAcc;
           this.state.ui.accordions[k] = !this.state.ui.accordions[k];
-          this.saveAndRender();
+          this.saveAndRender(false);
           return;
         }
 
@@ -567,14 +583,14 @@
         const clashYearBtn = e.target.closest('[data-clash-year]');
         if (clashYearBtn) {
           this.state.dividendConfig.clashYear = Number(clashYearBtn.dataset.clashYear) || 2027;
-          this.saveAndRender();
+          this.saveAndRender(false);
           return;
         }
 
         const calModeBtn = e.target.closest('[data-cal-mode]');
         if (calModeBtn) {
           this.state.ui.calendarMode = calModeBtn.dataset.calMode;
-          this.saveAndRender();
+          this.saveAndRender(false);
           return;
         }
 
@@ -621,7 +637,7 @@
         const stockLedFilterBtn = e.target.closest('[data-stock-ledger-filter]');
         if (stockLedFilterBtn) {
           this.state.ui.stockLedgerFilter = stockLedFilterBtn.dataset.stockLedgerFilter || 'all';
-          this.saveAndRender();
+          this.saveAndRender(false);
           return;
         }
 
@@ -648,7 +664,7 @@
         const loanLedFilterBtn = e.target.closest('[data-loan-ledger-filter]');
         if (loanLedFilterBtn) {
           this.state.ui.loanLedgerFilter = loanLedFilterBtn.dataset.loanLedgerFilter || 'all';
-          this.saveAndRender();
+          this.saveAndRender(false);
           return;
         }
 
@@ -682,7 +698,7 @@
         const el = e.target;
         if (el.dataset.bind === 'select-stock') {
           this.state.ui.selectedStockId = el.value;
-          this.saveAndRender();
+          this.saveAndRender(false);
         } else if (el.dataset.bind === 'cashReserve') {
           this.state.cashReserve = Math.max(0, Number(el.value) || 0);
           this.saveAndRender();
@@ -830,7 +846,10 @@
           break;
         }
         case 'open-settings':
-          window.Modals.openSettingsModal(this, 'sync');
+          window.Modals.openSettingsModal(this, el.dataset.tab || 'sync');
+          break;
+        case 'quick-backup-json':
+          this.exportJson();
           break;
         case 'open-health':
           window.Modals.openDataHealthModal(this);

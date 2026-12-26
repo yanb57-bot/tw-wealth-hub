@@ -603,6 +603,9 @@ window.LiveSync = (function () {
           if (d.lastExDate) s.exDate = d.lastExDate;
         }
       }
+      if (d.preExClose > 0) s.preExClose = Number(d.preExClose);
+      if (d.annualDivPerShare !== undefined && d.annualDivPerShare !== null) s.annualDivPerShare = Number(d.annualDivPerShare);
+      if (d.fillStatus && typeof d.fillStatus === 'object') s.fillStatus = d.fillStatus;
       updated.stocks++;
     });
 
@@ -629,6 +632,9 @@ window.LiveSync = (function () {
         if (Array.isArray(d.divHistory) && d.divHistory.length) {
           e.history = d.divHistory.slice(0, 8);
         }
+        if (d.preExClose > 0) e.preExClose = Number(d.preExClose);
+        if (d.annualDivPerShare !== undefined && d.annualDivPerShare !== null) e.annualDivPerShare = Number(d.annualDivPerShare);
+        if (d.fillStatus && typeof d.fillStatus === 'object') e.fillStatus = d.fillStatus;
         if (e.lastPrice > 0 && e.divPerShare > 0 && e.months.length > 0) {
           e.estYieldPct = Number(((e.divPerShare * e.months.length / e.lastPrice) * 100).toFixed(2));
         }

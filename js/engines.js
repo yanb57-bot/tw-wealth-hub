@@ -2439,6 +2439,418 @@ window.Engines = (function () {
     };
   }
 
+  // =========================================================================
+  // PART F: TOTAL RETURN & FILL-DIVIDEND PROGRESS, BACKUP REMINDER,
+  //         AND DAILY ACTION CENTER
+  // =========================================================================
+
+  /**
+   * Computes real Total Return (Price PnL + Dividends) and recent Ex-Dividend Fill Progress.
+   * Works for either a holding from state.stocks (linkedItem = matching ETF)
+   * or an ETF from state.dividendConfig.etfs (linkedItem = matching stock).
+   */
+  function calcTotalReturnAndFill(item, stockLedger = [], linkedItem = null, todayStr = '') {
+    const today = todayStr || (() => {
+      const p = toTaipeiDateParts(new Date());
+      return formatYmdStr(p.y, p.m, p.d);
+    })();
+
+    const code = String(item?.code || linkedItem?.code || '').trim().toUpperCase();
+    const isHolding = Boolean(item && item.shares !== undefined && item.avgCost !== undefined);
+    const stockObj = isHolding ? item : (linkedItem && linkedItem.shares !== undefined ? linkedItem : null);
+    const etfObj = !isHolding ? item : (linkedItem && linkedItem.months !== undefined ? linkedItem : null);
+
+    const type = stockObj?.type || 'ETF';
+    const price = Number(stockObj?.price) || Number(etfObj?.lastPrice) || Number(item?.price) || Number(item?.lastPrice) || 0;
+    const shares = stockObj ? Math.max(0, Number(stockObj.shares) || 0) : Math.max(0, (Number(etfObj?.lots) || 0) * 1000);
+    const avgCost = stockObj ? Math.max(0, Number(stockObj.avgCost) || 0) : 0;
+    const costBasis = shares > 0 && avgCost > 0 ? shares * avgCost : 0;
+    const marketValue = shares > 0 && price > 0 ? shares * price : 0;
+    const hasHoldingBasis = costBasis > 0;
+
+    // 1. Real logged dividend payouts from stockLedger
+    let ledgerDivCash = 0;
+    if (Array.isArray(stockLedger) && code) {
+      stockLedger.forEach(t => {
+        if (String(t?.code || '').trim().toUpperCase() === code && t?.layer === '配息') {
+          const amt = Number(t.amount);
+          const fallback = (Number(t.price) || 0) * (Number(t.shares) || 0);
+          ledgerDivCash += Math.max(0, Number.isFinite(amt) && amt > 0 ? amt : fallback);
+        }
+      });
+    }
+
+    // 2. Trailing 12-month dividend per share
+    let trailingDivPerShare = 0;
+    const explicitAnnual = Number(stockObj?.annualDivPerShare) || Number(etfObj?.annualDivPerShare) || 0;
+    if (explicitAnnual > 0) {
+      trailingDivPerShare = explicitAnnual;
+    } else if (Array.isArray(etfObj?.history) && etfObj.history.length > 0) {
+      const todayP = parseYMD(today);
+      const todayUtc = Date.UTC(todayP.y, todayP.m - 1, todayP.d);
+      let sum1y = 0;
+      etfObj.history.forEach(h => {
+        const dStr = String(h?.exDate || '');
+        const amt = Number(h?.div) || 0;
+        if (dStr.length === 10 && dStr <= today && amt > 0) {
+          const hp = parseYMD(dStr);
+          const diffDays = (todayUtc - Date.UTC(hp.y, hp.m - 1, hp.d)) / 86400000;
+          if (diffDays >= 0 && diffDays <= 366) sum1y += amt;
+        }
+      });
+      trailingDivPerShare = sum1y;
+    }
+    if (trailingDivPerShare <= 0) {
+      const freq = Array.isArray(etfObj?.months) ? etfObj.months.length : 0;
+      const singleDiv = Number(etfObj?.divPerShare) || Number(stockObj?.div) || 0;
+      if (singleDiv > 0 && freq > 0) trailingDivPerShare = singleDiv * freq;
+      else if (singleDiv > 0) trailingDivPerShare = singleDiv;
+    }
+    trailingDivPerShare = Number(trailingDivPerShare.toFixed(4));
+
+    let divCash = 0;
+    let divSourceLabel = '尚無配息';
+    let divSourceType = 'none';
+    if (ledgerDivCash > 0) {
+      divCash = Math.round(ledgerDivCash);
+      divSourceLabel = '含帳本實領息';
+      divSourceType = 'ledger';
+    } else if (trailingDivPerShare > 0 && shares > 0) {
+      divCash = Math.round(trailingDivPerShare * shares);
+      divSourceLabel = '含近1年配息';
+      divSourceType = 'trailing1y';
+    }
+
+    const pricePnl = hasHoldingBasis ? Math.round(marketValue - costBasis) : 0;
+    const priceRoiPct = hasHoldingBasis ? ((marketValue - costBasis) / costBasis) * 100 : null;
+    const divYieldOnCostPct = hasHoldingBasis ? (divCash / costBasis) * 100 : null;
+    const totalReturnAmt = hasHoldingBasis ? Math.round(pricePnl + divCash) : divCash;
+    const totalReturnPct = hasHoldingBasis ? ((pricePnl + divCash) / costBasis) * 100 : null;
+    const estAnnualYieldPct = price > 0 && trailingDivPerShare > 0
+      ? (trailingDivPerShare / price) * 100
+      : (Number(etfObj?.estYieldPct) || 0);
+
+    // 3. Ex-dividend fill progress
+    const fs = stockObj?.fillStatus || etfObj?.fillStatus || null;
+    const exDate = String(fs?.exDate || stockObj?.exDate || etfObj?.lastExDate || '').trim();
+    const div = Number(fs?.div) || Number(stockObj?.div) || Number(etfObj?.divPerShare) || 0;
+    const preExClose = Number(fs?.preExClose) || Number(stockObj?.preExClose) || Number(etfObj?.preExClose) || null;
+
+    let fill = {
+      status: 'none',
+      exDate,
+      div,
+      preExClose,
+      exRefPrice: null,
+      progressPct: null,
+      rawProgressPct: null,
+      gapToFill: null,
+      fillDays: null,
+      fillDate: '',
+      shortLabel: '無除息',
+      badgeClass: 'badge-muted',
+      detailText: '尚無近期除息紀錄',
+    };
+
+    if (exDate && div > 0) {
+      if (exDate > today) {
+        fill = {
+          ...fill,
+          status: 'upcoming',
+          shortLabel: '📅 即將除息',
+          badgeClass: 'badge-brand',
+          detailText: `預定 ${exDate} 除息 $${div.toFixed(2)}`,
+        };
+      } else if (!(preExClose > 0)) {
+        fill = {
+          ...fill,
+          status: 'pending_sync',
+          shortLabel: '🔄 待同步填息',
+          badgeClass: 'badge-muted',
+          detailText: `${exDate} 除息 $${div.toFixed(2)}｜點「即時更新」可補齊除息前收盤價與填息進度`,
+        };
+      } else {
+        const exRefPrice = Number(fs?.exRefPrice) || Math.max(0.01, preExClose - div);
+        const liveFilled = price >= preExClose - 1e-6;
+        const filled = Boolean(fs?.filled) || liveFilled;
+        const rawProgressPct = div > 0 ? ((price - exRefPrice) / div) * 100 : (filled ? 100 : 0);
+        const progressPct = filled ? 100 : Math.max(0, Math.min(99.9, rawProgressPct));
+        const gapToFill = filled ? 0 : Math.max(0, preExClose - price);
+        const fillDays = fs?.fillDays || (liveFilled ? 1 : null);
+        const fillDate = fs?.fillDate || (liveFilled ? today : '');
+
+        if (filled) {
+          fill = {
+            status: 'filled',
+            exDate,
+            div,
+            preExClose,
+            exRefPrice,
+            progressPct: 100,
+            rawProgressPct: Number(rawProgressPct.toFixed(1)),
+            gapToFill: 0,
+            fillDays,
+            fillDate,
+            shortLabel: fillDays ? `✅ ${fillDays}日填息` : '✅ 已填息',
+            badgeClass: 'badge-ok',
+            detailText: `${exDate} 除息 $${div.toFixed(2)}（除息前 ${fmtPrice(preExClose, type)}）→ 已完成填息${fillDays ? `（${fillDays} 交易日）` : ''}`,
+          };
+        } else if (rawProgressPct > 0) {
+          fill = {
+            status: 'filling',
+            exDate,
+            div,
+            preExClose,
+            exRefPrice,
+            progressPct: Number(progressPct.toFixed(1)),
+            rawProgressPct: Number(rawProgressPct.toFixed(1)),
+            gapToFill: Number(gapToFill.toFixed(4)),
+            fillDays: null,
+            fillDate: '',
+            shortLabel: `⏳ 填息 ${Math.round(progressPct)}%`,
+            badgeClass: 'badge-warn',
+            detailText: `${exDate} 除息 $${div.toFixed(2)}（參考 ${fmtPrice(exRefPrice, type)} → 目標 ${fmtPrice(preExClose, type)}）｜距填息差 ${fmtPrice(gapToFill, type)}`,
+          };
+        } else {
+          fill = {
+            status: 'underwater',
+            exDate,
+            div,
+            preExClose,
+            exRefPrice,
+            progressPct: 0,
+            rawProgressPct: Number(rawProgressPct.toFixed(1)),
+            gapToFill: Number(gapToFill.toFixed(4)),
+            fillDays: null,
+            fillDate: '',
+            shortLabel: '🔻 貼息中',
+            badgeClass: 'badge-danger',
+            detailText: `${exDate} 除息 $${div.toFixed(2)}（參考 ${fmtPrice(exRefPrice, type)} → 目標 ${fmtPrice(preExClose, type)}）｜目前貼息，距填息差 ${fmtPrice(gapToFill, type)}`,
+          };
+        }
+      }
+    }
+
+    return {
+      code,
+      price,
+      shares,
+      totalReturn: {
+        hasHoldingBasis,
+        pricePnl,
+        priceRoiPct: priceRoiPct === null ? null : Number(priceRoiPct.toFixed(2)),
+        divCash,
+        divSourceLabel,
+        divSourceType,
+        divYieldOnCostPct: divYieldOnCostPct === null ? null : Number(divYieldOnCostPct.toFixed(2)),
+        totalReturnAmt,
+        totalReturnPct: totalReturnPct === null ? null : Number(totalReturnPct.toFixed(2)),
+        trailingDivPerShare,
+        estAnnualYieldPct: Number(estAnnualYieldPct.toFixed(2)),
+      },
+      fill,
+    };
+  }
+
+  /**
+   * Computes whether the user should be reminded to export a local JSON backup.
+   */
+  function computeBackupReminder(state, nowMs = Date.now()) {
+    const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const sc = state?.syncConfig || {};
+    const lastBackupAt = String(sc.lastBackupAt || '').trim();
+    const lastDataEditAt = String(sc.lastDataEditAt || '').trim();
+
+    const lastBackupMs = lastBackupAt ? Date.parse(lastBackupAt) : NaN;
+    const lastEditMs = lastDataEditAt ? Date.parse(lastDataEditAt) : NaN;
+    const hasBackup = Number.isFinite(lastBackupMs);
+    const hasEdit = Number.isFinite(lastEditMs);
+    const daysSinceBackup = hasBackup ? Math.max(0, Math.floor((now - lastBackupMs) / 86400000)) : null;
+    const hasNewEdits = hasEdit && (!hasBackup || lastEditMs > lastBackupMs + 1000);
+
+    let needsBackup = false;
+    let severity = 'ok';
+    let statusLabel = '已妥善備份';
+    let reason = '本機資料已備份，建議於重大異動後定期匯出 JSON 留存。';
+
+    if (!hasBackup && hasEdit) {
+      needsBackup = true;
+      severity = 'warn';
+      statusLabel = '尚未備份（有新異動）';
+      reason = '偵測到您已修改持股、貸款或帳本資料，建議立即匯出 JSON 備份以防瀏覽器清理資料遺失。';
+    } else if (hasBackup && daysSinceBackup >= 14) {
+      needsBackup = true;
+      severity = 'warn';
+      statusLabel = `已 ${daysSinceBackup} 天未備份`;
+      reason = `距離上次匯出備份已超過 ${daysSinceBackup} 天，建議立即下載最新 JSON 備份檔。`;
+    } else if (hasBackup && hasNewEdits && daysSinceBackup >= 7) {
+      needsBackup = true;
+      severity = 'info';
+      statusLabel = `${daysSinceBackup} 天前備份（有新異動）`;
+      reason = `距離上次備份已滿 ${daysSinceBackup} 天且期間有資料異動，建議重新備份一次。`;
+    } else if (hasBackup) {
+      needsBackup = false;
+      severity = 'ok';
+      statusLabel = daysSinceBackup === 0 ? '今日已備份' : `${daysSinceBackup} 天前已備份`;
+      reason = hasNewEdits ? '上次備份後有新調整，可隨時一鍵下載最新 JSON。' : '本機資料已妥善備份。';
+    } else {
+      needsBackup = false;
+      severity = 'idle';
+      statusLabel = '尚未建立備份（初始狀態）';
+      reason = '修改持股、貸款或帳本資料後，系統會主動提醒您匯出 JSON 備份。';
+    }
+
+    return {
+      needsBackup,
+      severity,
+      daysSinceBackup,
+      hasNewEdits,
+      lastBackupAt,
+      lastDataEditAt,
+      statusLabel,
+      reason,
+    };
+  }
+
+  /**
+   * Aggregates today's truly actionable items across holdings, spiderweb, 7-day calendar,
+   * CBC rate changes, rebalancing drift, and backup reminder for Overview's Daily Action Center.
+   */
+  function computeDailyActionCenter(state, computed, nowMs = Date.now()) {
+    const items = [];
+    const now = Number.isFinite(nowMs) ? nowMs : Date.now();
+    const nowParts = toTaipeiDateParts(new Date(now));
+    const todayIso = formatYmdStr(nowParts.y, nowParts.m, nowParts.d);
+    const in7DaysIso = addDaysToYmd(todayIso, 7);
+
+    // 1. Urgent Stock Defense / Reentry Triggers (Priority 10)
+    (state?.stocks || []).forEach(s => {
+      const stage = getStockStage(s, state?.stockLedger || []);
+      if (stage.phase === 'defense' || stage.phase === 'reentry') {
+        items.push({
+          id: `stk-${stage.phase}-${s.id}`,
+          priority: 10,
+          severity: stage.phase === 'defense' ? 'danger' : 'brand',
+          badge: stage.stageShort,
+          badgeClass: stage.badgeClass,
+          title: `${s.code} ${s.name}：${stage.stageTitle}`,
+          subtitle: stage.actionHint,
+          ctaLabel: stage.phase === 'defense' ? '執行減碼' : '檢視接回',
+          jumpStockId: s.id,
+          jumpSub: stage.targetSubTab,
+        });
+        return;
+      }
+
+      // 2. Near-buy / Near-sell Spiderweb cues (Priority 20)
+      const entry = calcSpiderwebEntrySignal(s, state?.stockLedger || []);
+      if (entry.status === 'near_buy' || entry.status === 'near_sell') {
+        items.push({
+          id: `grid-${entry.status}-${s.id}`,
+          priority: 20,
+          severity: 'warn',
+          badge: entry.compactLabel,
+          badgeClass: entry.badgeClass,
+          title: `${s.code} ${s.name}：${entry.statusTitle}`,
+          subtitle: entry.detailHint,
+          ctaLabel: '開啟蛛網',
+          jumpStockId: s.id,
+          jumpSub: 'spiderweb',
+        });
+      }
+    });
+
+    // 3. Upcoming 7-Day Ex-Dividend / Dividend Payout / Loan Payment Events (Priority 30)
+    try {
+      const calEvents = collectCalendarEvents(state, { baseDate: todayIso, monthsAhead: 2 });
+      const soonEvents = calEvents.filter(ev => ev.date >= todayIso && ev.date <= in7DaysIso);
+      soonEvents.slice(0, 3).forEach((ev, idx) => {
+        const isLoan = ev.category === 'loan_pay' || ev.category === 'grace_end';
+        const isEx = ev.category === 'ex_div';
+        const daysDiff = Math.max(0, Math.round((Date.parse(ev.date + 'T00:00:00Z') - Date.parse(todayIso + 'T00:00:00Z')) / 86400000));
+        const dayTag = daysDiff === 0 ? '今天' : (daysDiff === 1 ? '明天' : `${daysDiff}天後`);
+        items.push({
+          id: `cal-${ev.uid || idx}`,
+          priority: 30 + daysDiff,
+          severity: isLoan ? 'warn' : 'brand',
+          badge: `${dayTag} · ${ev.date.slice(5)}`,
+          badgeClass: isLoan ? 'badge-warn' : (isEx ? 'badge-brand' : 'badge-ok'),
+          title: ev.title,
+          subtitle: String(ev.description || '').split('\n')[0],
+          ctaLabel: isLoan ? '貸款總控' : '配息月曆',
+          jumpTab: isLoan ? 'loans' : 'clash',
+          jumpSub: isLoan ? 'loans' : 'calendar',
+        });
+      });
+    } catch (_e) {
+      // Calendar collection is best-effort
+    }
+
+    // 4. CBC Policy Rate Change (Priority 40)
+    const latestCbc = state?.cbcOnline?.history?.[0];
+    const baseCbc = Number(state?.loanParams?.cbcBaseRate) || 0;
+    if (latestCbc && Math.abs(Number(latestCbc.rate) - baseCbc) > 1e-6) {
+      const diff = Number((Number(latestCbc.rate) - baseCbc).toFixed(3));
+      items.push({
+        id: 'cbc-diff',
+        priority: 40,
+        severity: 'warn',
+        badge: '🏛️ 央行異動',
+        badgeClass: 'badge-warn',
+        title: `央行重貼現率 ${Number(latestCbc.rate).toFixed(3)}%（基準差 ${diff > 0 ? '+' : ''}${diff}%）`,
+        subtitle: `公告日 ${latestCbc.date}，建議檢視機動利率貸款月繳試算。`,
+        ctaLabel: '檢視利率',
+        jumpTab: 'loans',
+        jumpSub: 'cbc',
+      });
+    }
+
+    // 5. Rebalance Drift Alert (Priority 50)
+    const reb = computed?.rebalancePlan;
+    if (reb && reb.needsRebalance && Array.isArray(reb.actions) && reb.actions.length > 0) {
+      const firstAct = reb.actions[0];
+      items.push({
+        id: 'rebalance-drift',
+        priority: 50,
+        severity: 'info',
+        badge: `⚖️ 再平衡 (${reb.actions.length})`,
+        badgeClass: 'badge-brand',
+        title: `資產配置偏離達 ±${reb.thresholdPct}% 門檻`,
+        subtitle: `${firstAct.bucketLabel} ${firstAct.action === 'TRIM' ? '建議減碼' : '建議補齊'} NT$${Math.round(firstAct.amount).toLocaleString()}（${firstAct.filterNote}）`,
+        ctaLabel: '調整配置',
+        jumpTab: 'stocks',
+        jumpSub: 'rebalance',
+      });
+    }
+
+    // 6. Backup Reminder (Priority 60)
+    const backup = computed?.backupReminder || computeBackupReminder(state, now);
+    if (backup.needsBackup) {
+      items.push({
+        id: 'backup-reminder',
+        priority: 60,
+        severity: 'warn',
+        badge: '💾 備份提醒',
+        badgeClass: 'badge-warn',
+        title: `本機資料${backup.statusLabel}`,
+        subtitle: backup.reason,
+        ctaLabel: '⬇️ 立即備份',
+        action: 'quick-backup-json',
+      });
+    }
+
+    items.sort((a, b) => a.priority - b.priority);
+    const urgentCount = items.filter(x => x.severity === 'danger' || x.severity === 'warn').length;
+
+    return {
+      items,
+      urgentCount,
+      totalCount: items.length,
+      allClear: items.length === 0,
+      todayIso,
+    };
+  }
+
   return {
     // Stock
     getTwTickSize,
@@ -2485,5 +2897,9 @@ window.Engines = (function () {
     computeCarrySpreadDecision,
     classifyAssetBucket,
     computeRebalancePlan,
+    // Total Return & Fill Progress, Backup Reminder, Daily Action Center
+    calcTotalReturnAndFill,
+    computeBackupReminder,
+    computeDailyActionCenter,
   };
 })();
