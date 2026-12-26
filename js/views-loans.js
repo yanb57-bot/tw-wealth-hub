@@ -339,6 +339,80 @@ window.ViewsLoans = (function () {
           `).join('')}
         </div>
       </section>
+
+      <!-- Strategy 2: Carry Spread Guardrail & Idle Cash Decision Card -->
+      ${(() => {
+        const cs = computed.carrySpread;
+        if (!cs) return '';
+        const etfs = state.dividendConfig?.etfs || [];
+        return `
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">🏦 閒置現金決策卡｜提前還高利貸 vs. 買配息 ETF（安全利差儀表）</h2>
+              <div class="card-sub">扣除 54C 所得稅與二代健保 2.11% 後，實測「稅後淨殖利率 − 最高貸款利率」安全邊際</div>
+            </div>
+            <span class="badge ${cs.badgeClass}">${esc(cs.verdictLabel)}</span>
+          </div>
+
+          <div class="field-grid" style="margin-bottom:10px;">
+            <div class="field">
+              <label>試算閒置現金金額 (NT$)</label>
+              <input type="number" step="10000" min="10000" class="editable" value="${cs.idleCash}" data-strategy-input="idleCashAmount" />
+            </div>
+            <div class="field">
+              <label>對比目標配息 ETF</label>
+              <select class="editable" data-strategy-input="carryTargetEtfCode">
+                ${etfs.map(e => `<option value="${esc(e.code)}" ${cs.targetEtf && cs.targetEtf.code === e.code ? 'selected' : ''}>${esc(e.code)} ${esc(e.name)} (${(e.estYieldPct || 0).toFixed(1)}%)</option>`).join('')}
+              </select>
+            </div>
+            <div class="field">
+              <label>安全利差紅線 (%)</label>
+              <input type="number" step="0.5" min="0" max="10" class="editable" value="${cs.minSafeSpreadPct}" data-strategy-input="minSafeSpreadPct" />
+            </div>
+          </div>
+
+          <div class="btn-row" style="margin-bottom:12px;">
+            ${[100000, 300000, 500000].map(amt => `<button type="button" class="btn btn-sm ${cs.idleCash === amt ? 'btn-primary' : ''}" data-set-strategy="idleCashAmount" data-val="${amt}">${amt / 10000} 萬</button>`).join('')}
+            ${cs.defenseCashHint >= 10000 ? `<button type="button" class="btn btn-sm btn-soft" data-set-strategy="idleCashAmount" data-val="${cs.defenseCashHint}">帶入防禦現金池 (${fmtNT(cs.defenseCashHint)})</button>` : ''}
+          </div>
+
+          <div class="grid-2" style="margin-bottom:10px;">
+            <div class="m-card" style="box-shadow:none;background:var(--surface-2);border-left:3px solid var(--ok);">
+              <div class="m-card-head" style="margin-bottom:6px;">
+                <strong>🛡️ 方案 A｜提前還最高利率貸款</strong>
+                <span class="badge badge-ok">零波動・免稅確定</span>
+              </div>
+              <div style="font-size:0.78rem;color:var(--text-2);margin-bottom:8px;">${esc(cs.planA.label)}（有效利率 <strong>${cs.planA.ratePct.toFixed(3)}%</strong>）</div>
+              <div class="m-kv-grid cols-2" style="margin-bottom:0;background:var(--surface);">
+                <div><div class="m-kv-lbl">每年確定省息</div><div class="m-kv-val text-ok">+${fmtNT(cs.planA.annualSave)}</div></div>
+                <div><div class="m-kv-lbl">3 年累計省息</div><div class="m-kv-val text-ok">+${fmtNT(cs.planA.threeYrSave)}</div></div>
+              </div>
+            </div>
+
+            <div class="m-card" style="box-shadow:none;background:var(--surface-2);border-left:3px solid var(--brand-accent);">
+              <div class="m-card-head" style="margin-bottom:6px;">
+                <strong>📈 方案 B｜投入 ${cs.targetEtf ? `${esc(cs.targetEtf.code)} ${esc(cs.targetEtf.name)}` : '配息 ETF'}</strong>
+                ${cs.targetEtf?.premDisc ? `<span class="badge ${cs.targetEtf.premDisc.badgeClass}">${esc(cs.targetEtf.premDisc.label)}</span>` : '<span class="badge badge-brand">需承受市價波動</span>'}
+              </div>
+              <div style="font-size:0.78rem;color:var(--text-2);margin-bottom:8px;">
+                約可買 <strong>${cs.planB.estShares.toLocaleString()} 股</strong>｜毛殖利率 ${cs.targetEtf ? cs.targetEtf.grossYieldPct.toFixed(2) : '0.00'}% → 稅後淨殖利率 <strong>${cs.targetEtf ? cs.targetEtf.afterTaxYieldPct.toFixed(2) : '0.00'}%</strong>
+              </div>
+              <div class="m-kv-grid cols-2" style="margin-bottom:0;background:var(--surface);">
+                <div><div class="m-kv-lbl">預估年稅後淨配息</div><div class="m-kv-val">${fmtNT(cs.planB.annualNetDiv)}</div></div>
+                <div><div class="m-kv-lbl">相對方案 A 淨利差/年</div><div class="m-kv-val ${cs.planB.netSpreadAnnualAmt >= 0 ? 'text-up' : 'text-danger'}">${cs.planB.netSpreadAnnualAmt >= 0 ? '+' : ''}${fmtNT(cs.planB.netSpreadAnnualAmt)}</div></div>
+              </div>
+            </div>
+          </div>
+
+          <div class="callout ${cs.spreadVsHighestPct >= cs.minSafeSpreadPct ? 'ok' : 'warn'}" style="margin-bottom:0;">
+            <span style="font-size:0.79rem;">
+              📊 <strong>安全利差讀數</strong>：對最高利率貸款淨利差 <strong>${cs.spreadVsHighestPct >= 0 ? '+' : ''}${cs.spreadVsHighestPct.toFixed(2)}%</strong>（對全體貸款加權利率 ${cs.weightedLoanRate.toFixed(2)}% 淨利差 <strong>${cs.spreadVsWeightedPct >= 0 ? '+' : ''}${cs.spreadVsWeightedPct.toFixed(2)}%</strong>）${cs.planB.marginalNhiAnnual > 0 ? `｜已計入預估二代健保 ${fmtNT(cs.planB.marginalNhiAnnual)}/年` : ''}。
+            </span>
+          </div>
+        </section>
+        `;
+      })()}
     `;
   }
 

@@ -212,6 +212,88 @@ window.ViewsClash = (function () {
           </div>
         `).join('')}
       </div>
+
+      <!-- Strategy 1: Dynamic Cash Reserve Dual-Line Waterfall & Dual-Shock Stress Test -->
+      ${(() => {
+        const wf = computed.waterfall;
+        if (!wf) return '';
+        const st = wf.stress;
+        return `
+        <section class="card" style="margin-top:14px;">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">💧 現金水庫雙防線・配息瀑布分流與雙殺壓測</h2>
+              <div class="card-sub">Lv.1 生存線（${wf.lv1Months}個月貸款）× Lv.2 安全線（${wf.lv2Months}個月貸款）｜模擬「配息縮水＋央行升息」同時來襲</div>
+            </div>
+            <span class="badge ${wf.badgeClass}">${esc(wf.zoneLabel)}</span>
+          </div>
+
+          <div class="callout ${wf.zone === 'survival' ? 'danger' : (wf.zone === 'buffer' ? 'warn' : 'ok')}" style="margin-bottom:12px;">
+            <div style="min-width:0;">
+              <strong>目前總現金水庫 ${fmtNT(wf.totalCashReserve)}（可撐 ${wf.reserveMonths} 個月貸款｜備援 ${fmtNT(wf.backupPool)} + 戰情現金池 ${fmtNT(wf.stockCashPool)}）</strong>
+              <div style="font-size:0.79rem;color:var(--text-2);margin-top:3px;">${esc(wf.ruleDesc)}</div>
+            </div>
+          </div>
+
+          <div class="grid-2" style="margin-bottom:12px;">
+            <div class="kpi-card" style="box-shadow:none;background:var(--surface-2);">
+              <div class="kpi-lbl"><span>🛡️ Lv.1 生存防線 (${wf.lv1Months}個月)</span><strong class="tnum">${wf.lv1ProgressPct.toFixed(0)}%</strong></div>
+              <div class="tnum" style="font-weight:800;font-size:0.95rem;margin:4px 0 6px;">目標 ${fmtNT(wf.lv1Amt)}</div>
+              <div class="progress-track"><div class="progress-fill" style="width:${wf.lv1ProgressPct.toFixed(0)}%;background:${wf.lv1ProgressPct >= 100 ? 'var(--ok)' : 'var(--danger)'};"></div></div>
+            </div>
+            <div class="kpi-card" style="box-shadow:none;background:var(--surface-2);">
+              <div class="kpi-lbl"><span>💎 Lv.2 充裕安全線 (${wf.lv2Months}個月)</span><strong class="tnum">${wf.lv2ProgressPct.toFixed(0)}%</strong></div>
+              <div class="tnum" style="font-weight:800;font-size:0.95rem;margin:4px 0 6px;">目標 ${fmtNT(wf.lv2Amt)}${wf.surplusAboveLv2 > 0 ? `（超額 +${fmtNT(wf.surplusAboveLv2)}）` : ''}</div>
+              <div class="progress-track"><div class="progress-fill" style="width:${wf.lv2ProgressPct.toFixed(0)}%;background:${wf.lv2ProgressPct >= 100 ? 'var(--ok)' : 'var(--warn)'};"></div></div>
+            </div>
+          </div>
+
+          <div class="m-kv-grid cols-3" style="margin-bottom:14px;">
+            <div>
+              <div class="m-kv-lbl">本月結餘鎖入水庫 (${wf.split.toReservePct}%)</div>
+              <div class="m-kv-val text-brand">${fmtNT(wf.allocToReserve)}</div>
+            </div>
+            <div>
+              <div class="m-kv-lbl">滾入核心長抱艙 (${wf.split.toCorePct}%)</div>
+              <div class="m-kv-val text-ok">${fmtNT(wf.allocToCore)}</div>
+            </div>
+            <div>
+              <div class="m-kv-lbl">接回 / 還高利貸 (${wf.split.toOpportunityPct}%)</div>
+              <div class="m-kv-val">${fmtNT(wf.allocToOpportunity)}</div>
+            </div>
+          </div>
+
+          <div style="border-top:1px solid var(--border);padding-top:12px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+              <strong style="font-size:0.86rem;">🌪️ 極端雙殺壓力測試（高息 ETF 降息 × 央行升息）</strong>
+              <span class="badge ${st.stressSafe ? 'badge-ok' : 'badge-danger'}">${st.runwayMonths === null ? '✅ 壓測下仍正向覆蓋' : `水庫可撐 ${st.runwayMonths} 個月`}</span>
+            </div>
+
+            <div class="grid-2" style="margin-bottom:10px;">
+              <div>
+                <div style="font-size:0.74rem;color:var(--text-3);font-weight:700;margin-bottom:5px;">模擬配息縮水（目前 -${st.divHaircutPct}%）</div>
+                <div class="btn-row">
+                  ${[0, 15, 20, 30].map(p => `<button type="button" class="btn btn-sm ${st.divHaircutPct === p ? 'btn-primary' : ''}" data-set-strategy="divHaircutPct" data-val="${p}">${p === 0 ? '無縮水' : `打${10 - p / 10}折 (-${p}%)`}</button>`).join('')}
+                </div>
+              </div>
+              <div>
+                <div style="font-size:0.74rem;color:var(--text-3);font-weight:700;margin-bottom:5px;">模擬央行額外升息（目前 +${st.extraHikeSteps} 碼 / +${st.extraHikePct.toFixed(2)}%）</div>
+                <div class="btn-row">
+                  ${[0, 1, 2, 4].map(s => `<button type="button" class="btn btn-sm ${st.extraHikeSteps === s ? 'btn-primary' : ''}" data-set-strategy="extraHikeSteps" data-val="${s}">+${s} 碼</button>`).join('')}
+                </div>
+              </div>
+            </div>
+
+            <div class="m-kv-grid cols-4" style="margin-bottom:0;">
+              <div><div class="m-kv-lbl">壓測月配息</div><div class="m-kv-val">${fmtNT(st.stressedMonthlyDiv)}</div></div>
+              <div><div class="m-kv-lbl">壓測月繳款</div><div class="m-kv-val">${fmtNT(st.stressedMonthlyLoan)}</div></div>
+              <div><div class="m-kv-lbl">壓測月淨流</div><div class="m-kv-val ${st.stressedNetMonthly >= 0 ? 'text-ok' : 'text-danger'}">${st.stressedNetMonthly >= 0 ? '+' : ''}${fmtNT(st.stressedNetMonthly)}</div></div>
+              <div><div class="m-kv-lbl">壓測覆蓋率</div><div class="m-kv-val ${st.stressedCovPct >= 100 ? 'text-ok' : 'text-danger'}">${st.stressedCovPct.toFixed(1)}%</div></div>
+            </div>
+          </div>
+        </section>
+        `;
+      })()}
     `;
   }
 

@@ -24,6 +24,7 @@ window.ViewsStocks = (function () {
       { id: 'holdings', label: '📊 持股總控' },
       { id: 'defense', label: '🛡️ 防禦減碼' },
       { id: 'spiderweb', label: '🕸️ 蛛網策略' },
+      { id: 'rebalance', label: '⚖️ 再平衡' },
       { id: 'brokers', label: '🏦 券商與壓測' },
     ];
     return `<div class="subtabs-wrap">
@@ -532,6 +533,124 @@ window.ViewsStocks = (function () {
     `;
   }
 
+  // =========================================================================
+  // SUB-TAB 4: THRESHOLD REBALANCING + ETF PREMIUM/DISCOUNT SAFETY FILTER
+  // =========================================================================
+  function renderRebalance(state, computed) {
+    const plan = computed.rebalancePlan;
+    if (!plan) return '';
+
+    return `
+      <section class="card">
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">⚖️ 門檻再平衡設定 ＋ ETF 折溢價安全濾網</h2>
+            <div class="card-sub">設定四大資產目標權重，偏離超過 ±${plan.thresholdPct}% 時才自動提醒「賣高補低」，買進前先過折溢價濾網防追高</div>
+          </div>
+          <span class="badge ${plan.needsRebalance ? 'badge-warn' : 'badge-ok'}">${plan.needsRebalance ? `⚡ 有 ${plan.actions.length} 項偏離需調整` : '✅ 全數在安全門檻內'}</span>
+        </div>
+
+        <div class="field-grid" style="margin-bottom:10px;">
+          ${plan.buckets.map(b => `
+            <div class="field">
+              <label>${esc(b.label)} 目標權重 (%)</label>
+              <input type="number" min="0" max="100" step="5" class="editable" value="${b.rawTarget}" data-rebalance-target="${esc(b.id)}" />
+            </div>
+          `).join('')}
+        </div>
+
+        <div class="grid-2" style="margin-bottom:10px;">
+          <div>
+            <div style="font-size:0.74rem;color:var(--text-3);font-weight:700;margin-bottom:5px;">觸發再平衡偏離門檻（目前 ±${plan.thresholdPct}%）</div>
+            <div class="btn-row">
+              ${[3, 5, 8, 10].map(t => `<button type="button" class="btn btn-sm ${plan.thresholdPct === t ? 'btn-primary' : ''}" data-set-strategy="rebalanceThresholdPct" data-val="${t}">±${t}%</button>`).join('')}
+            </div>
+          </div>
+          <div>
+            <div style="font-size:0.74rem;color:var(--text-3);font-weight:700;margin-bottom:5px;">ETF 買進溢價警戒線（超過即提醒暫緩追價：+${plan.maxBuyPremiumPct.toFixed(1)}%）</div>
+            <div class="btn-row">
+              ${[0.5, 1.0, 1.5, 2.0].map(p => `<button type="button" class="btn btn-sm ${plan.maxBuyPremiumPct === p ? 'btn-primary' : ''}" data-set-strategy="maxBuyPremiumPct" data-val="${p}">+${p.toFixed(1)}%</button>`).join('')}
+            </div>
+          </div>
+        </div>
+        ${plan.targetSum !== 100 ? `<div class="callout warn" style="margin-bottom:0;"><span>⚠️ 目前四項目標權重加總為 <strong>${plan.targetSum}%</strong>（系統已自動等比例正規化為 100%，建議手動調成加總 100% 更直覺）。</span></div>` : ''}
+      </section>
+
+      ${plan.highPremiumEtfs.length ? `
+        <div class="callout danger">
+          <div>
+            <strong>🚨 ETF 高溢價警戒（≥ +${plan.maxBuyPremiumPct.toFixed(1)}%）</strong>：
+            ${plan.highPremiumEtfs.map(x => `<strong>${esc(x.code)} ${esc(x.name)}</strong> (${esc(x.pd.label)})`).join('、')}
+            —— 建議暫緩買進或改買折價標的，若需減碼則可優先獲利了結！
+          </div>
+        </div>
+      ` : ''}
+
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">📊 四大資產即時權重 vs. 目標權重</h2>
+              <div class="card-sub tnum">總配置資產 ${fmtNT(plan.totalAssets)}（含戰情現金池 ${fmtNT(plan.cashPool)}）</div>
+            </div>
+          </div>
+          <div class="m-list">
+            ${plan.buckets.map(b => `
+              <div class="m-card" style="box-shadow:none;background:var(--surface-2);">
+                <div class="m-card-head" style="margin-bottom:6px;">
+                  <div>
+                    <strong>${esc(b.label)}</strong>
+                    <div class="text-muted tnum" style="font-size:0.73rem;">目前 ${fmtNT(b.currentVal)}（目標 ${fmtNT(b.targetVal)}）</div>
+                  </div>
+                  <span class="badge ${b.badgeClass}">${esc(b.actionLabel)}</span>
+                </div>
+                <div style="display:flex;justify-content:space-between;font-size:0.75rem;margin-bottom:4px;" class="tnum">
+                  <span>目前 <strong>${b.currentPct.toFixed(1)}%</strong></span>
+                  <span>目標 ${b.targetPct.toFixed(1)}%（偏離 ${b.driftPct >= 0 ? '+' : ''}${b.driftPct.toFixed(1)}%）</span>
+                </div>
+                <div class="progress-track" style="margin-bottom:6px;">
+                  <div class="progress-fill" style="width:${Math.min(100, b.currentPct).toFixed(1)}%;background:${b.color};"></div>
+                </div>
+                <div class="text-muted" style="font-size:0.72rem;">
+                  包含：${b.holdings.length ? b.holdings.map(h => `${esc(h.code)}${h.premDisc ? `(${esc(h.premDisc.label)})` : ''}`).join('、') : (b.id === 'cashBond' ? '戰情現金池' : '尚無對應持股')}
+                </div>
+              </div>
+            `).join('')}
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <div>
+              <h2 class="card-title">🎯 建議執行清單（含折溢價濾網）</h2>
+              <div class="card-sub">超配優先賣高溢價鎖利；低配優先買折價、避開高溢價追高</div>
+            </div>
+          </div>
+          ${plan.actions.length ? `
+            <div class="m-list">
+              ${plan.actions.map(act => `
+                <div class="callout ${act.blockedByPremium ? 'danger' : (act.action === 'TRIM' ? 'warn' : 'ok')}" style="margin-bottom:0;">
+                  <div style="min-width:0;">
+                    <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:4px;">
+                      <span class="badge ${act.action === 'TRIM' ? 'badge-warn' : (act.blockedByPremium ? 'badge-danger' : 'badge-ok')}">${act.action === 'TRIM' ? '🔻 建議減碼' : (act.blockedByPremium ? '⛔ 暫緩追價' : '🟢 建議補齊')}</span>
+                      <strong>${esc(act.bucketLabel)} ${fmtNT(act.amount)}</strong>
+                      ${act.pickCode ? `<span class="badge">${esc(act.pickCode)} ${esc(act.pickName)}${act.estShares > 0 ? ` 約 ${act.estShares.toLocaleString()} 股` : ''}</span>` : ''}
+                    </div>
+                    <div style="font-size:0.78rem;color:var(--text-2);">${esc(act.filterNote)}</div>
+                  </div>
+                </div>
+              `).join('')}
+            </div>
+          ` : `
+            <div class="callout ok" style="margin-bottom:0;">
+              <span>✅ 所有資產類別都在 ±${plan.thresholdPct}% 安全門檻內，目前不需要手動再平衡，繼續紀律續抱與領息即可！</span>
+            </div>
+          `}
+        </section>
+      </div>
+    `;
+  }
+
   function render(state, computed) {
     const sub = state.ui.subTabs.stocks || 'holdings';
     const selected = state.stocks.find(s => s.id === state.ui.selectedStockId) || state.stocks[0];
@@ -539,6 +658,7 @@ window.ViewsStocks = (function () {
     if (sub === 'holdings') body = renderHoldings(state, computed.portSum);
     else if (sub === 'defense' && selected) body = renderDefense(state, selected);
     else if (sub === 'spiderweb' && selected) body = renderSpiderweb(state, selected);
+    else if (sub === 'rebalance') body = renderRebalance(state, computed);
     else if (selected) body = renderBrokersAndStress(state, selected, computed.portSum);
     return renderSubTabs(sub) + body;
   }
