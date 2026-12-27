@@ -85,11 +85,14 @@ window.ViewsStocks = (function () {
       </div>
     </div>`;
 
+    const assetGroups = E.groupStocksByAssetBucket(state.stocks);
+    const fmtWan = n => ((Number(n) || 0) / 10000).toFixed(1) + ' 萬';
+
     const desktopTable = `<div class="card desktop-only">
       <div class="card-head">
         <div>
-          <h2 class="card-title">📊 多檔持股戰情總表（紅漲綠跌・可直接改價試算）</h2>
-          <div class="card-sub">點擊代號進入防禦減碼，高亮框線欄位支援即時修改並自動重算 H' 與訊號</div>
+          <h2 class="card-title">📊 多檔持股戰情總表（依五大資產類型排列・紅漲綠跌）</h2>
+          <div class="card-sub">依「大盤市值 → 市值槓桿 → 高息防禦 → 科技成長 → 債券現金」分組排列，點擊代號進入防禦減碼</div>
         </div>
         <span class="badge">${esc(state.syncConfig.lastSyncSource || '已載入')}</span>
       </div>
@@ -110,7 +113,20 @@ window.ViewsStocks = (function () {
             </tr>
           </thead>
           <tbody>
-            ${state.stocks.map(s => {
+            ${assetGroups.map(grp => `
+              <tr class="asset-group-row" data-asset-group="${esc(grp.id)}">
+                <td colspan="10">
+                  <div class="asset-group-row-inner tnum">
+                    <span style="display:inline-flex;align-items:center;gap:6px;">
+                      <span class="asset-group-dot" style="background:${grp.color};"></span>
+                      <strong>${esc(grp.label)}</strong>
+                      <span class="badge">${grp.count} 檔</span>
+                    </span>
+                    <span class="text-muted">小計 ${fmtNT(grp.totalVal)}（佔持股 ${grp.weightPct.toFixed(1)}%）</span>
+                  </div>
+                </td>
+              </tr>
+              ${grp.stocks.map(s => {
               const u = E.calcUnrealized(s);
               const hAdj = E.calcAdjustedHigh(s);
               const dd = E.getDrawdownPct(s);
@@ -126,7 +142,6 @@ window.ViewsStocks = (function () {
               const fl = trf.fill;
               const bucketDefs = E.ASSET_BUCKET_DEFS || [];
               const bucketId = E.classifyAssetBucket(s);
-              const bucketDef = bucketDefs.find(b => b.id === bucketId) || { id: bucketId, label: bucketId };
               const priceCls = dc.cssClass;
               const chgArrow = dc.direction === 'up' ? '▲' : (dc.direction === 'down' ? '▼' : '—');
               const chgSign = dc.change > 0 ? '+' : '';
@@ -194,7 +209,7 @@ window.ViewsStocks = (function () {
                   </div>
                 </td>
               </tr>`;
-            }).join('')}
+            }).join('')}`).join('')}
           </tbody>
         </table>
       </div>
@@ -202,10 +217,19 @@ window.ViewsStocks = (function () {
 
     const mobileCards = `<div class="mobile-only m-list">
       <div class="m-cards-toolbar">
-        <span>📱 持股卡片（${state.stocks.length} 檔・點擊任一卡片展開詳情）</span>
+        <span>📱 持股卡片（${state.stocks.length} 檔・依資產類型排列）</span>
         <button type="button" class="btn btn-sm" data-toggle-all-stock-cards="${allExpanded ? 'collapse' : 'expand'}">${allExpanded ? '▴ 全部收合' : '▾ 展開全部'}</button>
       </div>
-      ${state.stocks.map(s => {
+      ${assetGroups.map(grp => `
+        <div class="asset-group-head tnum" data-asset-group="${esc(grp.id)}">
+          <span class="asset-group-title">
+            <span class="asset-group-dot" style="background:${grp.color};"></span>
+            <span>${esc(grp.label)}</span>
+            <span class="badge">${grp.count} 檔</span>
+          </span>
+          <span class="asset-group-meta">${fmtWan(grp.totalVal)} (${grp.weightPct.toFixed(1)}%)</span>
+        </div>
+        ${grp.stocks.map(s => {
         const u = E.calcUnrealized(s);
         const hAdj = E.calcAdjustedHigh(s);
         const dd = E.getDrawdownPct(s);
@@ -381,7 +405,7 @@ window.ViewsStocks = (function () {
             </div>
           ` : ''}
         </div>`;
-      }).join('')}
+      }).join('')}`).join('')}
     </div>`;
 
     return kpis + desktopTable + mobileCards;
