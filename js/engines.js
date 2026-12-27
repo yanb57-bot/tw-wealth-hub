@@ -3062,6 +3062,47 @@ window.Engines = (function () {
     return lines.join('\n');
   }
 
+  /**
+   * Groups stocks by the 5 canonical asset buckets (大盤市值 -> 市值槓桿 -> 高息防禦 -> 科技成長 -> 債券現金).
+   * Holdings inside each non-empty group are sorted by market value descending (then code ascending).
+   */
+  function groupStocksByAssetBucket(stocks = []) {
+    const list = Array.isArray(stocks) ? stocks : [];
+    const totalMarketVal = list.reduce((acc, s) => acc + Math.max(0, (Number(s?.price) || 0) * (Number(s?.shares) || 0)), 0);
+    const byBucket = new Map(ASSET_BUCKET_DEFS.map(d => [d.id, []]));
+
+    list.forEach(s => {
+      const bId = classifyAssetBucket(s);
+      if (!byBucket.has(bId)) byBucket.set(bId, []);
+      byBucket.get(bId).push(s);
+    });
+
+    const groups = [];
+    ASSET_BUCKET_DEFS.forEach(d => {
+      const items = byBucket.get(d.id) || [];
+      if (!items.length) return;
+      const sorted = [...items].sort((a, b) => {
+        const mvA = (Number(a?.price) || 0) * (Number(a?.shares) || 0);
+        const mvB = (Number(b?.price) || 0) * (Number(b?.shares) || 0);
+        if (mvB !== mvA) return mvB - mvA;
+        return String(a?.code || '').localeCompare(String(b?.code || ''));
+      });
+      const totalVal = Math.round(sorted.reduce((acc, s) => acc + Math.max(0, (Number(s?.price) || 0) * (Number(s?.shares) || 0)), 0));
+      const weightPct = totalMarketVal > 0 ? Number(((totalVal / totalMarketVal) * 100).toFixed(1)) : 0;
+      groups.push({
+        id: d.id,
+        label: d.label,
+        color: d.color,
+        count: sorted.length,
+        totalVal,
+        weightPct,
+        stocks: sorted,
+      });
+    });
+
+    return groups;
+  }
+
   return {
     // Stock
     getTwTickSize,
@@ -3108,6 +3149,7 @@ window.Engines = (function () {
     computeWaterfallAndStress,
     computeCarrySpreadDecision,
     classifyAssetBucket,
+    groupStocksByAssetBucket,
     computeRebalancePlan,
     // Total Return & Fill Progress, Backup Reminder, Daily Action Center & AI Brief
     calcTotalReturnAndFill,

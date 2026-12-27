@@ -2533,6 +2533,55 @@ body.force-mobile .mobile-only { display: block !important; }
   font-size: 0.71rem;
 }
 
+.asset-group-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-top: 4px;
+  border-radius: 9px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  font-size: 0.78rem;
+}
+
+.asset-group-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 800;
+  color: var(--text);
+}
+
+.asset-group-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.asset-group-meta {
+  font-size: 0.73rem;
+  font-weight: 700;
+  color: var(--text-2);
+}
+
+table.data-table tr.asset-group-row td {
+  background: var(--surface-2);
+  padding: 6px 10px;
+  border-top: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border);
+}
+
+.asset-group-row-inner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.78rem;
+}
+
 /* ==========================================================================
    Animations & Print Styles
    ========================================================================== */
