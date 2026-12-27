@@ -968,6 +968,7 @@ window.Modals = (function () {
       body.innerHTML = `
         <div class="subtabs" style="margin-bottom:14px;width:100%;">
           <button type="button" class="subtab-btn ${activeTab === 'sync' ? 'active' : ''}" data-stab="sync">🔄 同步與診斷</button>
+          <button type="button" class="subtab-btn ${activeTab === 'cloud' ? 'active' : ''}" data-stab="cloud">☁️ 跨裝置同步</button>
           <button type="button" class="subtab-btn ${activeTab === 'paste' ? 'active' : ''}" data-stab="paste">📋 智慧貼上</button>
           <button type="button" class="subtab-btn ${activeTab === 'backup' ? 'active' : ''}" data-stab="backup">💾 備份與安裝${brHead.needsBackup ? ' <span style="color:var(--warn);">●</span>' : ''}</button>
         </div>
@@ -997,7 +998,7 @@ window.Modals = (function () {
               <input type="text" id="sFmToken" class="editable" value="${esc(sc.finmindToken)}" placeholder="免費版留空即可" />
             </div>
             <div class="field full">
-              <label>自訂統一 Google Apps Script 代理網址 (選填，盤中秒級 TWSE+央行)</label>
+              <label>自訂統一 Google Apps Script 代理網址 (選填，盤中秒級 TWSE+央行+雲端同步)</label>
               <input type="url" id="sGasUrl" class="editable" value="${esc(sc.customGasUrl)}" placeholder="https://script.google.com/macros/s/.../exec" />
             </div>
           </div>
@@ -1022,6 +1023,79 @@ window.Modals = (function () {
             <div id="sDiagOut" style="font-size:0.78rem;color:var(--text-2);">點擊上方按鈕檢查所有即時報價通道與核心公式精度。</div>
           </div>
         ` : ''}
+
+        ${activeTab === 'cloud' ? (() => {
+          const cloudReady = Boolean((sc.customGasUrl || '').trim() && String(sc.cloudSyncKey || '').trim().length >= 4);
+          const lastCloudStr = sc.lastCloudSyncAt
+            ? new Date(sc.lastCloudSyncAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', hour12: false })
+            : '尚未執行雲端同步';
+          const dirMap = { push: '⬆️ 上傳至雲端', pull: '⬇️ 從雲端下載', code: '⚡ 同步碼還原' };
+          const dirTxt = dirMap[sc.lastCloudDirection] || '';
+          return `
+          <div class="callout brand" style="margin-bottom:12px;">
+            <div>
+              <strong>📱↔💻 為什麼手機與電腦原本不同步？</strong><br>
+              <span style="font-size:0.78rem;color:var(--text-2);">本工具採純前端離線隱私架構，資料存在各裝置瀏覽器本機。現在提供<strong>兩種免帳號外掛的跨裝置同步方式</strong>（完整同步持股、五大類配置、貸款、配息月曆與帳本，且自動略過個人 Token）。</span>
+            </div>
+          </div>
+
+          <div class="card" style="background:var(--surface-2);margin-bottom:12px;">
+            <strong style="display:block;margin-bottom:6px;">⚡ 方式一：免設定一鍵同步碼／同步連結（馬上可用，3 秒完成）</strong>
+            <div style="font-size:0.77rem;color:var(--text-2);margin-bottom:10px;line-height:1.5;">
+              在有最新持股的裝置點「複製同步連結」傳給自己（LINE Keep / 訊息 / Email），在另一台裝置直接點開連結即可一鍵還原；或複製「同步碼」貼到下方套用。
+            </div>
+            <div class="btn-row" style="margin-bottom:10px;">
+              <button type="button" class="btn btn-primary" id="cCopyLinkBtn">🔗 複製同步連結（最推薦）</button>
+              <button type="button" class="btn btn-soft" id="cCopyCodeBtn">📋 複製同步碼</button>
+            </div>
+            <div class="field">
+              <label>從另一台裝置接收：貼上同步碼或完整同步連結</label>
+              <textarea id="cPasteCode" rows="2" class="editable" placeholder="在此貼上 TWH1Z:... 同步碼或 https://...#sync=TWH1Z:... 連結"></textarea>
+            </div>
+            <button type="button" class="btn btn-sm btn-primary" style="margin-top:6px;" id="cApplyCodeBtn">📥 套用同步碼並覆蓋還原</button>
+          </div>
+
+          <div class="card" style="background:var(--surface-2);margin-bottom:0;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <strong>☁️ 方式二：個人 Google 雲端硬碟自動雙向同步（設一次自動同步）</strong>
+              <span class="badge ${cloudReady ? 'badge-ok' : 'badge-warn'}">${cloudReady ? (sc.cloudAutoSync !== false ? '✅ 自動雙向已啟用' : '✅ 手動雲端已就緒') : '⚙️ 尚未設定'}</span>
+            </div>
+            <div style="font-size:0.75rem;color:var(--text-2);margin-bottom:10px;" class="tnum">
+              最近同步：${esc(lastCloudStr)}${dirTxt ? `（${dirTxt}）` : ''}
+            </div>
+
+            <div class="field-grid" style="margin-bottom:10px;">
+              <div class="field full">
+                <label>Google Apps Script 網址（手機與電腦填同一組）</label>
+                <input type="url" id="cGasUrl" class="editable" value="${esc(sc.customGasUrl)}" placeholder="https://script.google.com/macros/s/.../exec" />
+              </div>
+              <div class="field full">
+                <label>自訂同步金鑰（至少 4 字元，手機與電腦設同一組密碼）</label>
+                <input type="password" id="cSyncKey" class="editable" value="${esc(sc.cloudSyncKey)}" placeholder="例如：my8888（僅用於保護您雲端硬碟的同步檔）" autocomplete="off" />
+              </div>
+            </div>
+
+            <label class="check-label" style="margin-bottom:10px;">
+              <input type="checkbox" id="cAutoCloud" ${sc.cloudAutoSync !== false ? 'checked' : ''} />
+              開啟 App／回到前景時自動拉取雲端最新版；修改持股、貸款或帳本後自動背景上傳
+            </label>
+
+            <div class="btn-row" style="margin-bottom:10px;">
+              <button type="button" class="btn btn-primary" id="cSaveCloudBtn">💾 儲存雲端設定</button>
+              <button type="button" class="btn btn-soft" id="cPushBtn">⬆️ 立即上傳至雲端</button>
+              <button type="button" class="btn btn-soft" id="cPullBtn">⬇️ 立即從雲端下載</button>
+              <button type="button" class="btn" id="cCopyGasBtn">📋 複製最新統一版 GAS 程式碼</button>
+            </div>
+
+            <div style="font-size:0.74rem;color:var(--text-3);line-height:1.55;">
+              💡 <strong>3 步驟開通自動雲端同步（完全免費、資料只存在您自己的 Google 雲端硬碟）</strong>：<br>
+              1. 點上方「複製最新統一版 GAS 程式碼」，貼到 <a href="https://script.google.com" target="_blank" rel="noopener">script.google.com</a>（若之前已建過盤中 GAS，直接覆蓋貼上並「管理部署作業 → 建立新版本」即可）。<br>
+              2. 部署為網頁應用程式（執行身分：<strong>我</strong>、存取權限：<strong>所有人</strong>），授權存取自己的 Google 雲端硬碟，複製 <code>/exec</code> 網址。<br>
+              3. 在<strong>有最新持股的裝置</strong>填入網址與自訂金鑰並按「⬆️ 立即上傳至雲端」，再到另一台裝置填入同一組網址與金鑰並按「⬇️ 立即從雲端下載」，之後便會自動雙向同步！
+            </div>
+          </div>
+        `;
+        })() : ''}
 
         ${activeTab === 'paste' ? `
           <div class="field" style="margin-bottom:12px;">
@@ -1103,13 +1177,13 @@ window.Modals = (function () {
           sc.autoRaiseHigh = body.querySelector('#sAutoHigh').checked;
           sc.syncDividend = body.querySelector('#sSyncDiv').checked;
           sc.syncSplit = body.querySelector('#sSyncSplit').checked;
-          app.saveAndRender();
+          app.saveAndRender(false);
           app.setupAutoRefresh();
           close();
           await app.triggerSync(true);
         });
         body.querySelector('#sCopyGasBtn').addEventListener('click', () => {
-          app.copyText(window.LiveSync.UNIFIED_GAS_SCRIPT, '已複製統一版 GAS 程式碼');
+          app.copyText(window.LiveSync.UNIFIED_GAS_SCRIPT, '已複製統一版 GAS 程式碼（含跨裝置雲端同步）');
         });
         body.querySelector('#sRunDiagBtn').addEventListener('click', async () => {
           const out = body.querySelector('#sDiagOut');
@@ -1123,6 +1197,51 @@ window.Modals = (function () {
           const pass = list.filter(x => x.ok).length;
           out.innerHTML = `<div style="font-weight:800;margin-bottom:6px;">檢測結果：${pass} / ${list.length} 通過</div>` +
             list.map(t => `<div style="margin-bottom:3px;">${t.ok ? '✅' : '❌'} <strong>${esc(t.name)}</strong> — ${esc(t.detail)}</div>`).join('');
+        });
+      } else if (activeTab === 'cloud') {
+        const readCloudInputs = () => {
+          sc.customGasUrl = body.querySelector('#cGasUrl').value.trim();
+          sc.cloudSyncKey = body.querySelector('#cSyncKey').value.trim();
+          sc.cloudAutoSync = body.querySelector('#cAutoCloud').checked;
+          app.saveState();
+        };
+        body.querySelector('#cCopyLinkBtn').addEventListener('click', () => app.copySyncCode(true));
+        body.querySelector('#cCopyCodeBtn').addEventListener('click', () => app.copySyncCode(false));
+        body.querySelector('#cApplyCodeBtn').addEventListener('click', async () => {
+          const raw = body.querySelector('#cPasteCode').value.trim();
+          if (!raw) return app.toast('請先在上方貼上同步碼或同步連結', 'warn');
+          await app.applySyncCodeText(raw, () => close());
+        });
+        body.querySelector('#cSaveCloudBtn').addEventListener('click', () => {
+          readCloudInputs();
+          app.render();
+          renderSettings(body);
+          app.toast('✅ 已儲存雲端同步設定（本機生效）', 'ok');
+        });
+        body.querySelector('#cPushBtn').addEventListener('click', async () => {
+          readCloudInputs();
+          const btn = body.querySelector('#cPushBtn');
+          btn.disabled = true; btn.textContent = '上傳中…';
+          try {
+            await app.cloudPush(false);
+            renderSettings(body);
+          } finally {
+            if (btn.isConnected) { btn.disabled = false; btn.textContent = '⬆️ 立即上傳至雲端'; }
+          }
+        });
+        body.querySelector('#cPullBtn').addEventListener('click', async () => {
+          readCloudInputs();
+          const btn = body.querySelector('#cPullBtn');
+          btn.disabled = true; btn.textContent = '下載中…';
+          try {
+            const applied = await app.cloudPull(false);
+            if (applied) close();
+          } finally {
+            if (btn.isConnected) { btn.disabled = false; btn.textContent = '⬇️ 立即從雲端下載'; }
+          }
+        });
+        body.querySelector('#cCopyGasBtn').addEventListener('click', () => {
+          app.copyText(window.LiveSync.UNIFIED_GAS_SCRIPT, '✅ 已複製最新統一版 GAS 程式碼（含即時行情＋跨裝置雲端同步）');
         });
       } else if (activeTab === 'paste') {
         body.querySelector('#pApplyPrices').addEventListener('click', () => {

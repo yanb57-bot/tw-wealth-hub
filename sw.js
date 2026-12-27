@@ -1,5 +1,5 @@
-const APP_VERSION = '1.24';
-const CACHE_NAME = 'tw-wealth-hub-v1-24';
+const APP_VERSION = '1.25';
+const CACHE_NAME = 'tw-wealth-hub-v1-25';
 const APP_SHELL = [
   './',
   './index.html',

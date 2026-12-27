@@ -900,12 +900,122 @@ window.LiveSync = (function () {
     return tests;
   }
 
+  // =========================================================================
+  // CROSS-DEVICE CLOUD SYNC (Personal Google Drive via User's GAS Web App)
+  // =========================================================================
+  async function cloudPushState(state) {
+    const sc = state?.syncConfig || {};
+    const gasUrl = String(sc.customGasUrl || '').trim();
+    const key = String(sc.cloudSyncKey || '').trim();
+    if (!gasUrl) throw new Error('請先設定 Google Apps Script 網址');
+    if (key.length < 4) throw new Error('請設定至少 4 字元的同步金鑰');
+
+    const payload = window.Engines.buildSyncPayload(state);
+    const updatedAt = sc.lastDataEditAt || payload.exportedAt;
+    // Use text/plain to stay a CORS simple request (no OPTIONS preflight required by GAS)
+    const res = await fetchWithTimeout(gasUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'cloud_push', key, updatedAt, state: payload }),
+    }, 15000);
+    if (!res.ok) throw new Error(`雲端上傳失敗 (HTTP ${res.status})`);
+    const data = await res.json();
+    if (!data || data.ok !== true) {
+      throw new Error(data?.error || '雲端上傳失敗（請確認已更新為最新統一版 GAS 程式碼並授權 Drive）');
+    }
+    return data;
+  }
+
+  async function cloudPullState(state) {
+    const sc = state?.syncConfig || {};
+    const gasUrl = String(sc.customGasUrl || '').trim();
+    const key = String(sc.cloudSyncKey || '').trim();
+    if (!gasUrl) throw new Error('請先設定 Google Apps Script 網址');
+    if (key.length < 4) throw new Error('請設定至少 4 字元的同步金鑰');
+
+    const sep = gasUrl.includes('?') ? '&' : '?';
+    const url = `${gasUrl}${sep}mode=cloud_pull&key=${encodeURIComponent(key)}&t=${Date.now()}`;
+    const res = await fetchWithTimeout(url, { cache: 'no-store' }, 15000);
+    if (!res.ok) throw new Error(`雲端讀取失敗 (HTTP ${res.status})`);
+    const data = await res.json();
+    if (!data || data.ok !== true) {
+      throw new Error(data?.error || '雲端讀取失敗（請確認已更新為最新統一版 GAS 程式碼）');
+    }
+    return data;
+  }
+
   const UNIFIED_GAS_SCRIPT = `// =====================================================================
-// 台股戰情 × 貸款配息總控 — 統一版 Google Apps Script (零 CORS 即時代理)
-// 支援：TWSE MIS 盤中即時 + 中央銀行貼放利率 + TWSE 官方 ETF 54C 組成
+// 台股戰情 × 貸款配息總控 — 統一版 Google Apps Script (零 CORS 即時代理 + 跨裝置雲端同步)
+// 支援：1. TWSE MIS 盤中即時 + 央行貼放利率 + TWSE 官方 ETF 54C 組成
+//       2. 跨裝置私人雲端同步（存於您自己的 Google 雲端硬碟私有檔）
 // =====================================================================
+var CLOUD_FILE_NAME = 'tw-wealth-hub-cloud-sync.json';
+
+function _jsonOut(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function _verifySyncKey(key, allowInit) {
+  key = String(key || '').trim();
+  if (key.length < 4) return { ok: false, error: '同步金鑰至少需 4 個字元' };
+  var props = PropertiesService.getScriptProperties();
+  var saved = props.getProperty('TWH_SYNC_KEY');
+  if (!saved) {
+    if (!allowInit) return { ok: false, error: '雲端尚未初始化，請先從有最新資料的裝置按「上傳至雲端」' };
+    props.setProperty('TWH_SYNC_KEY', key);
+    return { ok: true };
+  }
+  if (saved !== key) return { ok: false, error: '同步金鑰不正確，請確認手機與電腦填寫同一組密碼' };
+  return { ok: true };
+}
+
+function _getCloudFile(createIfMissing) {
+  var it = DriveApp.getFilesByName(CLOUD_FILE_NAME);
+  if (it.hasNext()) return it.next();
+  if (!createIfMissing) return null;
+  return DriveApp.createFile(CLOUD_FILE_NAME, '{}', MimeType.PLAIN_TEXT);
+}
+
+function doPost(e) {
+  try {
+    var body = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (body.action !== 'cloud_push') return _jsonOut({ ok: false, error: '不支援的操作' });
+    var auth = _verifySyncKey(body.key, true);
+    if (!auth.ok) return _jsonOut(auth);
+    if (!body.state || typeof body.state !== 'object') return _jsonOut({ ok: false, error: '缺少同步資料內容' });
+    var updatedAt = String(body.updatedAt || new Date().toISOString());
+    var record = { updatedAt: updatedAt, state: body.state };
+    var file = _getCloudFile(true);
+    file.setContent(JSON.stringify(record));
+    return _jsonOut({
+      ok: true,
+      updatedAt: updatedAt,
+      stocksCount: Array.isArray(body.state.stocks) ? body.state.stocks.length : 0,
+      loansCount: Array.isArray(body.state.loans) ? body.state.loans.length : 0
+    });
+  } catch (err) {
+    return _jsonOut({ ok: false, error: String(err) });
+  }
+}
+
 function doGet(e) {
   var p = (e && e.parameter) || {};
+
+  // 0. Cross-Device Cloud Pull (from user's own Google Drive)
+  if (p.mode === 'cloud_pull') {
+    try {
+      var auth = _verifySyncKey(p.key, false);
+      if (!auth.ok) return _jsonOut(auth);
+      var file = _getCloudFile(false);
+      if (!file) return _jsonOut({ ok: true, empty: true });
+      var parsed = JSON.parse(file.getBlob().getDataAsString('UTF-8') || '{}');
+      if (!parsed || !parsed.state) return _jsonOut({ ok: true, empty: true });
+      return _jsonOut({ ok: true, empty: false, updatedAt: parsed.updatedAt || '', state: parsed.state });
+    } catch (err) {
+      return _jsonOut({ ok: false, error: String(err) });
+    }
+  }
+
   var symbols = (p.symbols || p.symbol || '0050').split(',').map(function(s){return s.trim().toUpperCase();}).filter(Boolean).slice(0, 30);
   var out = { updatedAt: new Date().toISOString(), symbols: {}, etf54c: {}, taiex: null, cbc: { history: [], latestNews: [], sourceName: 'GAS直連中央銀行' } };
 
@@ -982,7 +1092,7 @@ function doGet(e) {
     } catch (err) { out.cbcError = String(err); }
   }
 
-  return ContentService.createTextOutput(JSON.stringify(out)).setMimeType(ContentService.MimeType.JSON);
+  return _jsonOut(out);
 }`;
 
   return {
@@ -998,6 +1108,8 @@ function doGet(e) {
     parsePastedCbcText,
     runChannelDiagnostics,
     runSystemSelfCheck,
+    cloudPushState,
+    cloudPullState,
     UNIFIED_GAS_SCRIPT,
   };
 })();
