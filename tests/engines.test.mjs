@@ -980,7 +980,70 @@ test('groupStocksByAssetBucket groups holdings in canonical 5-bucket order and s
   assert.equal(growthGrp.weightPct, 60);
 });
 
+test('buildSyncPayload, encodeSyncCode, and decodeSyncCode round-trip full state via code & #sync= URL while stripping device secrets', async () => {
+  const sampleState = {
+    cashReserve: 188000,
+    syncConfig: {
+      finmindToken: 'SECRET_FM_TOKEN_999',
+      customGasUrl: 'https://script.google.com/macros/s/SECRET_GAS/exec',
+      cloudSyncKey: 'my_super_secret_key',
+      lastDataEditAt: '2026-12-27T12:34:56.000Z',
+    },
+    strategyConfig: {
+      rebalanceThresholdPct: 5,
+      rebalanceExtraCash: 320000,
+      rebalanceTargets: { market: 30, leverage: 15, dividend: 25, growth: 15, cashBond: 15 },
+    },
+    stocks: [
+      {
+        id: 'stk_custom_1', code: '00631L', name: '元大台灣50正2', type: 'ETF', market: '上市',
+        assetBucket: 'leverage', shares: 2000, avgCost: 185.5, price: 210, refHigh: 215,
+        grid: { upper: 225, lower: 195, count: 6, sharesPerGrid: 200, discount: 0.28, minFee: 1 },
+      },
+    ],
+    stockLedger: [{ id: 'tx1', date: '2026-12-20', code: '00631L', layer: '核心買進', shares: 2000, price: 185.5, amount: -371000 }],
+    loans: [{ id: 'L01', enabled: true, name: '自住房屋貸款', type: '一般房貸', amount: 6500000, origRate: 2.185 }],
+    loanParams: { baseDate: '2026-12-27', cbcBaseRate: 2.0, stressSteps: 0 },
+    loanLedger: [{ ym: '2027/01', actualHome: 25000, status: '已扣款' }],
+    cbcRecords: [],
+    dividendConfig: {
+      taxRatePct: 5,
+      initialPool: 90000,
+      etfs: [
+        { code: '00919', name: '群益台灣精選高息', lots: 12, divPerShare: 0.72, months: [1, 4, 7, 10], history: [{ exDate: '2026-12-16', div: 0.72 }] },
+      ],
+    },
+    ui: { theme: 'dark', calendarMode: 'postActual', forceMobile: true },
+  };
 
+  // 1. Payload strips device secrets & heavy re-fetchable history arrays
+  const payload = E.buildSyncPayload(sampleState);
+  const payloadJson = JSON.stringify(payload);
+  assert.equal(payloadJson.includes('SECRET_FM_TOKEN_999'), false);
+  assert.equal(payloadJson.includes('SECRET_GAS'), false);
+  assert.equal(payloadJson.includes('my_super_secret_key'), false);
+  assert.equal(payload.dividendConfig.etfs[0].history, undefined);
+  assert.equal(payload.syncMeta.lastDataEditAt, '2026-12-27T12:34:56.000Z');
 
+  // 2. Encode compressed TWH1Z sync code & round-trip decode
+  const code = await E.encodeSyncCode(sampleState);
+  assert.ok(code.startsWith('TWH1Z:'), `expected gzip sync code TWH1Z:, got ${code.slice(0, 12)}`);
+  const decoded = await E.decodeSyncCode(code);
+  assert.equal(decoded.cashReserve, 188000);
+  assert.equal(decoded.stocks.length, 1);
+  assert.equal(decoded.stocks[0].code, '00631L');
+  assert.equal(decoded.stocks[0].assetBucket, 'leverage');
+  assert.equal(decoded.strategyConfig.rebalanceExtraCash, 320000);
+  assert.equal(decoded.loans[0].amount, 6500000);
+  assert.equal(decoded.dividendConfig.etfs[0].lots, 12);
+  assert.equal(decoded.ui.theme, 'dark');
 
+  // 3. Parse full #sync= URL directly
+  const fullUrl = `https://yanb57-bot.github.io/tw-wealth-hub/#sync=${code}`;
+  const fromUrl = await E.decodeSyncCode(fullUrl);
+  assert.equal(fromUrl.stocks[0].shares, 2000);
 
+  // 4. Reject invalid sync codes cleanly
+  await assert.rejects(() => E.decodeSyncCode('INVALID_CODE_123'), /同步碼格式不正確/);
+  await assert.rejects(() => E.decodeSyncCode('   '), /請先貼上/);
+});

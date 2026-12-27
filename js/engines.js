@@ -3103,6 +3103,119 @@ window.Engines = (function () {
     return groups;
   }
 
+  /**
+   * Builds a clean, token-free state payload for cross-device sync (Sync Code or Cloud Drive).
+   * Preserves all holdings, asset buckets, loans, dividend ETFs, ledgers, and strategy configs,
+   * while omitting per-device secrets (finmindToken, customGasUrl, cloudSyncKey) and re-fetchable caches.
+   */
+  function buildSyncPayload(state) {
+    const src = state || {};
+    const sc = src.syncConfig || {};
+    const ui = src.ui || {};
+    const divCfg = src.dividendConfig || {};
+    return {
+      schemaVersion: 2,
+      exportedAt: new Date().toISOString(),
+      cashReserve: Number(src.cashReserve) || 0,
+      stocks: Array.isArray(src.stocks) ? src.stocks.map(s => ({ ...s, grid: s.grid ? { ...s.grid } : undefined })) : [],
+      stockLedger: Array.isArray(src.stockLedger) ? src.stockLedger : [],
+      loans: Array.isArray(src.loans) ? src.loans : [],
+      loanParams: src.loanParams ? { ...src.loanParams } : {},
+      loanBaseline: src.loanBaseline || null,
+      loanLedger: Array.isArray(src.loanLedger) ? src.loanLedger : [],
+      cbcRecords: Array.isArray(src.cbcRecords) ? src.cbcRecords : [],
+      strategyConfig: src.strategyConfig ? JSON.parse(JSON.stringify(src.strategyConfig)) : {},
+      dividendConfig: {
+        ...divCfg,
+        etfs: Array.isArray(divCfg.etfs) ? divCfg.etfs.map(e => {
+          const { history, c54History, ...rest } = e || {};
+          return rest;
+        }) : [],
+      },
+      ui: {
+        theme: ui.theme || 'light',
+        calendarMode: ui.calendarMode || 'postActual',
+        forceMobile: Boolean(ui.forceMobile),
+      },
+      syncMeta: {
+        lastDataEditAt: sc.lastDataEditAt || new Date().toISOString(),
+      },
+    };
+  }
+
+  function bytesToBase64Url(bytes) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  function base64UrlToBytes(str) {
+    const norm = str.replace(/-/g, '+').replace(/_/g, '/');
+    const pad = norm.length % 4 === 0 ? '' : '='.repeat(4 - (norm.length % 4));
+    const bin = atob(norm + pad);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  async function encodeSyncCode(state) {
+    const payload = buildSyncPayload(state);
+    const json = JSON.stringify(payload);
+    const rawBytes = new TextEncoder().encode(json);
+    if (typeof CompressionStream === 'function') {
+      try {
+        const cs = new CompressionStream('gzip');
+        const writer = cs.writable.getWriter();
+        writer.write(rawBytes);
+        writer.close();
+        const compressed = new Uint8Array(await new Response(cs.readable).arrayBuffer());
+        return 'TWH1Z:' + bytesToBase64Url(compressed);
+      } catch (_) {
+        // Fall through to uncompressed TWH1
+      }
+    }
+    return 'TWH1:' + bytesToBase64Url(rawBytes);
+  }
+
+  async function decodeSyncCode(rawInput) {
+    let token = String(rawInput || '').trim();
+    if (!token) throw new Error('請先貼上跨裝置同步碼或同步連結');
+    // Support pasting full URL containing #sync=TWH1... or ?sync=TWH1...
+    const urlMatch = token.match(/[#?&]sync=([A-Za-z0-9:_-]+)/);
+    if (urlMatch) {
+      try { token = decodeURIComponent(urlMatch[1]); } catch (_) { token = urlMatch[1]; }
+    }
+    const codeMatch = token.match(/TWH1Z?:[A-Za-z0-9_-]+/);
+    if (!codeMatch) throw new Error('同步碼格式不正確（應為 TWH1Z:... 或 TWH1:...）');
+    const clean = codeMatch[0];
+
+    let jsonStr = '';
+    if (clean.startsWith('TWH1Z:')) {
+      if (typeof DecompressionStream !== 'function') {
+        throw new Error('此瀏覽器版本不支援壓縮同步碼，請改用 JSON 備份檔匯入');
+      }
+      const bytes = base64UrlToBytes(clean.slice(6));
+      const ds = new DecompressionStream('gzip');
+      const writer = ds.writable.getWriter();
+      writer.write(bytes);
+      writer.close();
+      const plain = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+      jsonStr = new TextDecoder().decode(plain);
+    } else {
+      const bytes = base64UrlToBytes(clean.slice(5));
+      jsonStr = new TextDecoder().decode(bytes);
+    }
+
+    const parsed = JSON.parse(jsonStr);
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.stocks)) {
+      throw new Error('同步碼內容損毀或缺少持股資料');
+    }
+    return parsed;
+  }
+
   return {
     // Stock
     getTwTickSize,
@@ -3156,5 +3269,9 @@ window.Engines = (function () {
     computeBackupReminder,
     computeDailyActionCenter,
     buildAiPortfolioBrief,
+    // Cross-Device Sync Code
+    buildSyncPayload,
+    encodeSyncCode,
+    decodeSyncCode,
   };
 })();

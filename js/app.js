@@ -9,9 +9,12 @@
     state: null,
     loanUndoStack: [],
     refreshTimer: null,
+    cloudPushTimer: null,
     deferredInstallPrompt: null,
     isSyncing: false,
+    isCloudSyncing: false,
     lastSyncMs: 0,
+    lastCloudPullMs: 0,
     c54QueryCode: '',
     c54QueryResult: null,
     expandedStockIds: new Set(),
@@ -28,6 +31,13 @@
       this.initPwa();
       this.render();
       this.setupAutoRefresh();
+
+      // Handle cross-device #sync= link first, otherwise auto-pull from user's cloud Drive if configured
+      if (/^#sync=/i.test(window.location.hash || '')) {
+        this.checkUrlSyncHash();
+      } else if (this.hasAutoCloudSync()) {
+        this.cloudPull(true);
+      }
 
       // Automatically fetch latest live quotes, dividends, 54C ratios, and CBC rates on app open!
       if (this.state.syncConfig.autoSyncOnOpen !== false) {
@@ -59,6 +69,9 @@
       }
       this.saveState();
       this.render();
+      if (markDataEdit) {
+        this.scheduleCloudPush();
+      }
     },
 
     applyTheme() {
@@ -320,6 +333,159 @@
       this.copyText(brief, '✅ 已複製最新持股摘要（已略過個人 Token），直接貼給 AI 即可診斷！');
     },
 
+    hasAutoCloudSync() {
+      const sc = this.state?.syncConfig;
+      return Boolean(sc && String(sc.customGasUrl || '').trim() && String(sc.cloudSyncKey || '').trim().length >= 4 && sc.cloudAutoSync !== false);
+    },
+
+    applySyncedState(payload, sourceLabel, cloudUpdatedAt = '') {
+      const prevSc = this.state?.syncConfig || {};
+      const preserved = {
+        customGasUrl: prevSc.customGasUrl || '',
+        cloudSyncKey: prevSc.cloudSyncKey || '',
+        cloudAutoSync: prevSc.cloudAutoSync !== false,
+        finmindToken: prevSc.finmindToken || '',
+        autoRefreshSec: Number(prevSc.autoRefreshSec) || 0,
+        autoSyncOnOpen: prevSc.autoSyncOnOpen !== false,
+        autoRaiseHigh: prevSc.autoRaiseHigh !== false,
+        syncDividend: prevSc.syncDividend !== false,
+        syncSplit: prevSc.syncSplit !== false,
+        lastBackupAt: prevSc.lastBackupAt || '',
+      };
+      const next = window.Defaults.normalizeState(payload);
+      Object.assign(next.syncConfig, preserved);
+      next.syncConfig.lastCloudSyncAt = new Date().toISOString();
+      next.syncConfig.lastCloudDirection = sourceLabel || 'code';
+      const editTs = cloudUpdatedAt || payload?.syncMeta?.lastDataEditAt || payload?.exportedAt || '';
+      if (editTs) next.syncConfig.lastDataEditAt = editTs;
+
+      this.state = next;
+      this.loanUndoStack = [];
+      this.applyTheme();
+      this.setupAutoRefresh();
+      this.saveAndRender(false);
+    },
+
+    async copySyncCode(asLink = false) {
+      try {
+        const code = await window.Engines.encodeSyncCode(this.state);
+        if (asLink) {
+          const url = `${location.origin}${location.pathname}#sync=${code}`;
+          await this.copyText(url, '✅ 已複製跨裝置同步連結！傳給自己並在另一台裝置打開即可同步');
+        } else {
+          await this.copyText(code, `✅ 已複製跨裝置同步碼（約 ${code.length} 字元）！到另一台裝置貼上即可還原`);
+        }
+      } catch (err) {
+        this.toast(`產生同步碼失敗：${err.message}`, 'danger');
+      }
+    },
+
+    async applySyncCodeText(rawText, onDone) {
+      try {
+        const parsed = await window.Engines.decodeSyncCode(rawText);
+        const sCnt = Array.isArray(parsed.stocks) ? parsed.stocks.length : 0;
+        const lCnt = Array.isArray(parsed.loans) ? parsed.loans.length : 0;
+        if (!confirm(`確認套用同步資料（含 ${sCnt} 檔持股、${lCnt} 筆貸款）並覆蓋本裝置資料？（本機的 GAS 網址與金鑰會保留）`)) {
+          return false;
+        }
+        this.applySyncedState(parsed, 'code', parsed.syncMeta?.lastDataEditAt || parsed.exportedAt || '');
+        if (typeof onDone === 'function') onDone();
+        this.toast(`✅ 已完成跨裝置同步（${this.state.stocks.length} 檔持股、${this.state.loans.length} 筆貸款）`, 'ok');
+        this.triggerSync(false, true);
+        return true;
+      } catch (err) {
+        this.toast(`同步碼還原失敗：${err.message}`, 'danger');
+        return false;
+      }
+    },
+
+    async checkUrlSyncHash() {
+      const hash = window.location.hash || '';
+      if (!/^#sync=/i.test(hash)) return;
+      try {
+        history.replaceState(null, '', window.location.pathname + window.location.search);
+      } catch (_) {}
+      try {
+        const parsed = await window.Engines.decodeSyncCode(hash);
+        const sCnt = Array.isArray(parsed.stocks) ? parsed.stocks.length : 0;
+        const lCnt = Array.isArray(parsed.loans) ? parsed.loans.length : 0;
+        if (confirm(`偵測到跨裝置同步連結（含 ${sCnt} 檔持股、${lCnt} 筆貸款），是否立即覆蓋還原至本裝置？`)) {
+          this.applySyncedState(parsed, 'code', parsed.syncMeta?.lastDataEditAt || parsed.exportedAt || '');
+          this.toast(`✅ 已從同步連結還原 ${this.state.stocks.length} 檔持股與 ${this.state.loans.length} 筆貸款！`, 'ok');
+          this.triggerSync(false, true);
+        }
+      } catch (err) {
+        this.toast(`無法解析同步連結：${err.message}`, 'warn');
+      }
+    },
+
+    scheduleCloudPush() {
+      if (!this.hasAutoCloudSync()) return;
+      if (this.cloudPushTimer) clearTimeout(this.cloudPushTimer);
+      this.cloudPushTimer = setTimeout(() => {
+        this.cloudPushTimer = null;
+        this.cloudPush(true);
+      }, 2000);
+    },
+
+    async cloudPush(silent = false) {
+      if (this.isCloudSyncing) return false;
+      this.isCloudSyncing = true;
+      try {
+        const res = await window.LiveSync.cloudPushState(this.state);
+        this.state.syncConfig.lastCloudSyncAt = new Date().toISOString();
+        this.state.syncConfig.lastCloudDirection = 'push';
+        if (res.updatedAt) this.state.syncConfig.lastDataEditAt = res.updatedAt;
+        this.saveState();
+        this.render();
+        if (!silent) {
+          this.toast(`☁️ 已上傳至個人 Google 雲端硬碟（${res.stocksCount ?? this.state.stocks.length} 檔持股、${res.loansCount ?? this.state.loans.length} 筆貸款）`, 'ok');
+        }
+        return true;
+      } catch (err) {
+        if (!silent) this.toast(`雲端上傳失敗：${err.message}`, 'danger');
+        else console.warn('[Auto cloud push skipped]', err.message);
+        return false;
+      } finally {
+        this.isCloudSyncing = false;
+      }
+    },
+
+    async cloudPull(silent = false) {
+      if (this.isCloudSyncing) return false;
+      this.isCloudSyncing = true;
+      try {
+        const res = await window.LiveSync.cloudPullState(this.state);
+        this.lastCloudPullMs = Date.now();
+        if (res.empty || !res.state) {
+          if (!silent) this.toast('雲端尚無資料，請先從有最新持股的裝置點「⬆️ 立即上傳至雲端」', 'warn');
+          return false;
+        }
+        const cloudMs = Date.parse(res.updatedAt || res.state?.syncMeta?.lastDataEditAt || '') || 0;
+        const localMs = Date.parse(this.state.syncConfig?.lastDataEditAt || '') || 0;
+        if (silent && localMs > 0 && cloudMs > 0 && cloudMs <= localMs + 2000) {
+          return false;
+        }
+        if (!silent) {
+          const sCnt = Array.isArray(res.state.stocks) ? res.state.stocks.length : 0;
+          const lCnt = Array.isArray(res.state.loans) ? res.state.loans.length : 0;
+          if (!confirm(`已讀取雲端資料（${sCnt} 檔持股、${lCnt} 筆貸款），是否立即覆蓋還原至本裝置？`)) {
+            return false;
+          }
+        }
+        this.applySyncedState(res.state, 'pull', res.updatedAt || '');
+        this.toast(silent ? '☁️ 已自動同步雲端最新持股與帳本' : `☁️ 已從雲端下載 ${this.state.stocks.length} 檔持股與 ${this.state.loans.length} 筆貸款`, 'ok');
+        this.triggerSync(false, true);
+        return true;
+      } catch (err) {
+        if (!silent) this.toast(`雲端下載失敗：${err.message}`, 'danger');
+        else console.warn('[Auto cloud pull skipped]', err.message);
+        return false;
+      } finally {
+        this.isCloudSyncing = false;
+      }
+    },
+
     exportJson() {
       const nowIso = new Date().toISOString();
       if (this.state && this.state.syncConfig) {
@@ -431,10 +597,13 @@
         this.toast('✅ App 已成功安裝到主畫面', 'ok');
       });
 
-      // Auto-refresh when returning to foreground if stale > 5 minutes
+      // Auto-refresh when returning to foreground if stale > 5 minutes (and pull cloud updates if > 30s)
       document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && this.state.syncConfig.autoSyncOnOpen !== false) {
-          if (Date.now() - this.lastSyncMs > 5 * 60 * 1000) {
+        if (!document.hidden) {
+          if (this.hasAutoCloudSync() && Date.now() - this.lastCloudPullMs > 30 * 1000) {
+            this.cloudPull(true);
+          }
+          if (this.state.syncConfig.autoSyncOnOpen !== false && Date.now() - this.lastSyncMs > 5 * 60 * 1000) {
             this.triggerSync(false, true);
           }
         }
@@ -885,6 +1054,9 @@
         }
         case 'open-settings':
           window.Modals.openSettingsModal(this, el.dataset.tab || 'sync');
+          break;
+        case 'open-cloud-sync':
+          window.Modals.openSettingsModal(this, 'cloud');
           break;
         case 'quick-backup-json':
           this.exportJson();

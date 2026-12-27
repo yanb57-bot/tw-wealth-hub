@@ -135,6 +135,10 @@ window.Defaults = (function () {
         marketIndices: null,
         lastBackupAt: '',
         lastDataEditAt: '',
+        cloudSyncKey: '',
+        cloudAutoSync: true,
+        lastCloudSyncAt: '',
+        lastCloudDirection: '',
       },
 
       // Safe Investment & Risk-Control Strategy Config
