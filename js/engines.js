@@ -3064,10 +3064,12 @@ window.Engines = (function () {
 
   /**
    * Groups stocks by the 5 canonical asset buckets (大盤市值 -> 市值槓桿 -> 高息防禦 -> 科技成長 -> 債券現金).
-   * Holdings inside each non-empty group are sorted by market value descending (then code ascending).
+   * Holdings inside each group are sorted by market value descending (then code ascending).
+   * Pass `{ includeEmpty: true }` to include all 5 buckets even when a bucket has 0 holdings.
    */
-  function groupStocksByAssetBucket(stocks = []) {
+  function groupStocksByAssetBucket(stocks = [], options = {}) {
     const list = Array.isArray(stocks) ? stocks : [];
+    const includeEmpty = Boolean(options?.includeEmpty);
     const totalMarketVal = list.reduce((acc, s) => acc + Math.max(0, (Number(s?.price) || 0) * (Number(s?.shares) || 0)), 0);
     const byBucket = new Map(ASSET_BUCKET_DEFS.map(d => [d.id, []]));
 
@@ -3080,7 +3082,7 @@ window.Engines = (function () {
     const groups = [];
     ASSET_BUCKET_DEFS.forEach(d => {
       const items = byBucket.get(d.id) || [];
-      if (!items.length) return;
+      if (!items.length && !includeEmpty) return;
       const sorted = [...items].sort((a, b) => {
         const mvA = (Number(a?.price) || 0) * (Number(a?.shares) || 0);
         const mvB = (Number(b?.price) || 0) * (Number(b?.shares) || 0);
@@ -3088,6 +3090,9 @@ window.Engines = (function () {
         return String(a?.code || '').localeCompare(String(b?.code || ''));
       });
       const totalVal = Math.round(sorted.reduce((acc, s) => acc + Math.max(0, (Number(s?.price) || 0) * (Number(s?.shares) || 0)), 0));
+      const totalCost = Math.round(sorted.reduce((acc, s) => acc + Math.max(0, (Number(s?.avgCost) || 0) * (Number(s?.shares) || 0)), 0));
+      const totalPnl = totalCost > 0 ? totalVal - totalCost : 0;
+      const roiPct = totalCost > 0 ? Number(((totalPnl / totalCost) * 100).toFixed(1)) : 0;
       const weightPct = totalMarketVal > 0 ? Number(((totalVal / totalMarketVal) * 100).toFixed(1)) : 0;
       groups.push({
         id: d.id,
@@ -3095,6 +3100,9 @@ window.Engines = (function () {
         color: d.color,
         count: sorted.length,
         totalVal,
+        totalCost,
+        totalPnl,
+        roiPct,
         weightPct,
         stocks: sorted,
       });

@@ -18,6 +18,7 @@
     c54QueryCode: '',
     c54QueryResult: null,
     expandedStockIds: new Set(),
+    expandedAssetGroups: new Set(),
     expandedEtfCodes: new Set(),
     expandedTaxEtfCodes: new Set(),
     expandedStockTxIds: new Set(),
@@ -138,7 +139,7 @@
       // Render Active Tab View
       const mainEl = document.getElementById('appMain');
       if (tab === 'overview') mainEl.innerHTML = window.ViewsOverview.render(this.state, computed);
-      else if (tab === 'stocks') mainEl.innerHTML = window.ViewsStocks.render(this.state, computed, this.expandedStockIds);
+      else if (tab === 'stocks') mainEl.innerHTML = window.ViewsStocks.render(this.state, computed, { expandedStockIds: this.expandedStockIds, expandedAssetGroups: this.expandedAssetGroups });
       else if (tab === 'clash') mainEl.innerHTML = window.ViewsClash.render(this.state, computed, { c54QueryCode: this.c54QueryCode, c54QueryResult: this.c54QueryResult, expandedEtfCodes: this.expandedEtfCodes, expandedTaxEtfCodes: this.expandedTaxEtfCodes });
       else if (tab === 'loans') mainEl.innerHTML = window.ViewsLoans.render(this.state, computed, this.loanUndoStack.length);
       else if (tab === 'ledger') mainEl.innerHTML = window.ViewsLedger.render(this.state, computed, { expandedStockTxIds: this.expandedStockTxIds, expandedLoanLedgerYms: this.expandedLoanLedgerYms });
@@ -757,6 +758,28 @@
           return;
         }
 
+        const toggleAssetGrpBtn = e.target.closest('[data-toggle-asset-group]');
+        if (toggleAssetGrpBtn) {
+          const gId = toggleAssetGrpBtn.dataset.toggleAssetGroup;
+          if (this.expandedAssetGroups.has(gId)) this.expandedAssetGroups.delete(gId);
+          else this.expandedAssetGroups.add(gId);
+          this.render();
+          return;
+        }
+
+        const toggleAllAssetGrpsBtn = e.target.closest('[data-toggle-all-asset-groups]');
+        if (toggleAllAssetGrpsBtn) {
+          if (toggleAllAssetGrpsBtn.dataset.toggleAllAssetGroups === 'expand') {
+            const groups = window.Engines.groupStocksByAssetBucket(this.state.stocks, { includeEmpty: true });
+            const nonEmpty = groups.filter(g => g.count > 0);
+            (nonEmpty.length ? nonEmpty : groups).forEach(g => this.expandedAssetGroups.add(g.id));
+          } else {
+            this.expandedAssetGroups.clear();
+          }
+          this.render();
+          return;
+        }
+
         const toggleCardBtn = e.target.closest('[data-toggle-stock-card]');
         if (toggleCardBtn) {
           const id = toggleCardBtn.dataset.toggleStockCard;
@@ -769,7 +792,10 @@
         const toggleAllBtn = e.target.closest('[data-toggle-all-stock-cards]');
         if (toggleAllBtn) {
           if (toggleAllBtn.dataset.toggleAllStockCards === 'expand') {
-            this.state.stocks.forEach(s => this.expandedStockIds.add(s.id));
+            const groups = window.Engines.groupStocksByAssetBucket(this.state.stocks, { includeEmpty: true });
+            groups
+              .filter(g => this.expandedAssetGroups.has(g.id))
+              .forEach(g => g.stocks.forEach(s => this.expandedStockIds.add(s.id)));
           } else {
             this.expandedStockIds.clear();
           }
@@ -913,6 +939,8 @@
           if (s) {
             const validIds = (window.Engines.ASSET_BUCKET_DEFS || []).map(b => b.id);
             s.assetBucket = validIds.includes(el.value) ? el.value : '';
+            const resolvedBucket = window.Engines.classifyAssetBucket(s);
+            if (resolvedBucket) this.expandedAssetGroups.add(resolvedBucket);
             const lbl = (window.Engines.ASSET_BUCKET_DEFS || []).find(b => b.id === s.assetBucket)?.label || '自動判定';
             this.saveAndRender();
             this.toast(`⚖️ 已將 ${s.code} 再平衡資產類型設為「${lbl}」`, 'ok');

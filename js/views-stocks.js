@@ -51,11 +51,11 @@ window.ViewsStocks = (function () {
   // =========================================================================
   // SUB-TAB 1: HOLDINGS
   // =========================================================================
-  function renderHoldings(state, portSum, expandedIds) {
+  function renderHoldings(state, portSum, viewOpts) {
     const E = window.Engines;
     const totalPct = v => (portSum.totalVal > 0 ? ((v / portSum.totalVal) * 100).toFixed(1) : '0.0');
-    const expSet = expandedIds instanceof Set ? expandedIds : new Set();
-    const allExpanded = state.stocks.length > 0 && state.stocks.every(s => expSet.has(s.id));
+    const expSet = viewOpts instanceof Set ? viewOpts : (viewOpts?.expandedStockIds instanceof Set ? viewOpts.expandedStockIds : new Set());
+    const expGroups = viewOpts?.expandedAssetGroups instanceof Set ? viewOpts.expandedAssetGroups : new Set();
 
     const kpis = `<div class="kpi-grid cols-5">
       <div class="kpi-card">
@@ -85,16 +85,37 @@ window.ViewsStocks = (function () {
       </div>
     </div>`;
 
-    const assetGroups = E.groupStocksByAssetBucket(state.stocks);
+    const assetGroups = E.groupStocksByAssetBucket(state.stocks, { includeEmpty: true });
+    const nonEmptyGroups = assetGroups.filter(g => g.count > 0);
+    const allGroupsExpanded = nonEmptyGroups.length > 0
+      ? nonEmptyGroups.every(g => expGroups.has(g.id))
+      : assetGroups.every(g => expGroups.has(g.id));
+    const visibleStocks = assetGroups.filter(g => expGroups.has(g.id)).flatMap(g => g.stocks);
+    const allVisibleCardsExpanded = visibleStocks.length > 0 && visibleStocks.every(s => expSet.has(s.id));
+    const extraCash = Math.max(0, Number(state.strategyConfig?.rebalanceExtraCash) || 0);
     const fmtWan = n => ((Number(n) || 0) / 10000).toFixed(1) + ' 萬';
+
+    const getGroupAlerts = grp => {
+      let defCnt = 0;
+      let reCnt = 0;
+      grp.stocks.forEach(s => {
+        const k = E.getStockSignal(s, state.stockLedger).key;
+        if (k === 'defense') defCnt++;
+        else if (k === 'reentry') reCnt++;
+      });
+      return { defCnt, reCnt };
+    };
 
     const desktopTable = `<div class="card desktop-only">
       <div class="card-head">
         <div>
-          <h2 class="card-title">📊 多檔持股戰情總表（依五大資產類型排列・紅漲綠跌）</h2>
-          <div class="card-sub">依「大盤市值 → 市值槓桿 → 高息防禦 → 科技成長 → 債券現金」分組排列，點擊代號進入防禦減碼</div>
+          <h2 class="card-title">📊 多檔持股戰情總表（五大資產分類・點擊展開／收合）</h2>
+          <div class="card-sub">預設收合五大分類（大盤市值／市值槓桿／高息防禦／科技成長／債券現金），點擊分類列展開檢視各檔持股</div>
         </div>
-        <span class="badge">${esc(state.syncConfig.lastSyncSource || '已載入')}</span>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm" data-toggle-all-asset-groups="${allGroupsExpanded ? 'collapse' : 'expand'}">${allGroupsExpanded ? '▴ 收合全部分類' : '▾ 展開全部分類'}</button>
+          <span class="badge">${esc(state.syncConfig.lastSyncSource || '已載入')}</span>
+        </div>
       </div>
       <div class="table-wrap">
         <table class="data-table">
@@ -113,20 +134,37 @@ window.ViewsStocks = (function () {
             </tr>
           </thead>
           <tbody>
-            ${assetGroups.map(grp => `
-              <tr class="asset-group-row" data-asset-group="${esc(grp.id)}">
-                <td colspan="10">
+            ${assetGroups.map(grp => {
+              const isGrpOpen = expGroups.has(grp.id);
+              const { defCnt, reCnt } = getGroupAlerts(grp);
+              const pnlCls = grp.totalCost > 0 ? (grp.totalPnl >= 0 ? 'text-up' : 'text-down') : 'text-muted';
+              const extraNote = grp.id === 'cashBond' && extraCash > 0 ? ` · 含額外現金 ${fmtNT(extraCash)}` : '';
+              return `
+              <tr class="asset-group-row ${isGrpOpen ? 'expanded' : ''}" data-asset-group="${esc(grp.id)}" data-toggle-asset-group="${esc(grp.id)}" aria-expanded="${isGrpOpen ? 'true' : 'false'}">
+                <td colspan="10" style="border-left:4px solid ${grp.color};">
                   <div class="asset-group-row-inner tnum">
-                    <span style="display:inline-flex;align-items:center;gap:6px;">
+                    <span style="display:inline-flex;align-items:center;gap:7px;flex-wrap:wrap;">
                       <span class="asset-group-dot" style="background:${grp.color};"></span>
                       <strong>${esc(grp.label)}</strong>
                       <span class="badge">${grp.count} 檔</span>
+                      ${defCnt > 0 ? `<span class="badge badge-danger">🔴 防禦 ${defCnt}</span>` : ''}
+                      ${reCnt > 0 ? `<span class="badge badge-brand">🔵 接回 ${reCnt}</span>` : ''}
                     </span>
-                    <span class="text-muted">小計 ${fmtNT(grp.totalVal)}（佔持股 ${grp.weightPct.toFixed(1)}%）</span>
+                    <span style="display:inline-flex;align-items:center;gap:10px;">
+                      <span class="text-muted">小計 <strong>${fmtNT(grp.totalVal)}</strong>（佔持股 ${grp.weightPct.toFixed(1)}%${extraNote}）</span>
+                      ${grp.totalCost > 0 ? `<span class="${pnlCls}" style="font-weight:800;">${grp.roiPct >= 0 ? '+' : ''}${grp.roiPct.toFixed(1)}%</span>` : ''}
+                      <span class="asset-group-chevron" aria-hidden="true">▾</span>
+                    </span>
                   </div>
                 </td>
               </tr>
-              ${grp.stocks.map(s => {
+              ${!isGrpOpen ? '' : (grp.stocks.length === 0 ? `
+                <tr>
+                  <td colspan="10" style="text-align:center;color:var(--text-3);font-size:0.78rem;padding:12px;">
+                    此分類目前無持股${grp.id === 'cashBond' && extraCash > 0 ? `（另計入再平衡額外現金 ${fmtNT(extraCash)}）` : ''}；可點「＋ 新增持股」或修改其他標的資產類型移入
+                  </td>
+                </tr>
+              ` : grp.stocks.map(s => {
               const u = E.calcUnrealized(s);
               const hAdj = E.calcAdjustedHigh(s);
               const dd = E.getDrawdownPct(s);
@@ -209,7 +247,8 @@ window.ViewsStocks = (function () {
                   </div>
                 </td>
               </tr>`;
-            }).join('')}`).join('')}
+            }).join(''))}`;
+            }).join('')}
           </tbody>
         </table>
       </div>
@@ -217,19 +256,18 @@ window.ViewsStocks = (function () {
 
     const mobileCards = `<div class="mobile-only m-list">
       <div class="m-cards-toolbar">
-        <span>📱 持股卡片（${state.stocks.length} 檔・依資產類型排列）</span>
-        <button type="button" class="btn btn-sm" data-toggle-all-stock-cards="${allExpanded ? 'collapse' : 'expand'}">${allExpanded ? '▴ 全部收合' : '▾ 展開全部'}</button>
-      </div>
-      ${assetGroups.map(grp => `
-        <div class="asset-group-head tnum" data-asset-group="${esc(grp.id)}">
-          <span class="asset-group-title">
-            <span class="asset-group-dot" style="background:${grp.color};"></span>
-            <span>${esc(grp.label)}</span>
-            <span class="badge">${grp.count} 檔</span>
-          </span>
-          <span class="asset-group-meta">${fmtWan(grp.totalVal)} (${grp.weightPct.toFixed(1)}%)</span>
+        <span>📱 資產分類（5 大項・${state.stocks.length} 檔）</span>
+        <div class="btn-row" style="gap:5px;">
+          ${visibleStocks.length > 0 ? `<button type="button" class="btn btn-sm" data-toggle-all-stock-cards="${allVisibleCardsExpanded ? 'collapse' : 'expand'}">${allVisibleCardsExpanded ? '▴ 收合明細' : '▾ 展開明細'}</button>` : ''}
+          <button type="button" class="btn btn-sm" data-toggle-all-asset-groups="${allGroupsExpanded ? 'collapse' : 'expand'}">${allGroupsExpanded ? '▴ 收合分類' : '▾ 展開分類'}</button>
         </div>
-        ${grp.stocks.map(s => {
+      </div>
+      ${assetGroups.map(grp => {
+        const isGrpOpen = expGroups.has(grp.id);
+        const { defCnt, reCnt } = getGroupAlerts(grp);
+        const pnlCls = grp.totalCost > 0 ? (grp.totalPnl >= 0 ? 'text-up' : 'text-down') : 'text-muted';
+        const cardsHtml = !isGrpOpen ? '' : `<div class="asset-group-body">
+          ${grp.stocks.length === 0 ? `<div class="asset-group-empty">此分類目前無持股${grp.id === 'cashBond' && extraCash > 0 ? `（另計入再平衡額外現金 ${fmtNT(extraCash)}）` : ''}</div>` : grp.stocks.map(s => {
         const u = E.calcUnrealized(s);
         const hAdj = E.calcAdjustedHigh(s);
         const dd = E.getDrawdownPct(s);
@@ -405,7 +443,28 @@ window.ViewsStocks = (function () {
             </div>
           ` : ''}
         </div>`;
-      }).join('')}`).join('')}
+      }).join('')}
+        </div>`;
+        return `<div class="asset-group-block" data-asset-group-block="${esc(grp.id)}">
+          <button type="button" class="asset-group-head tnum ${isGrpOpen ? 'expanded' : ''} ${grp.count === 0 ? 'empty' : ''}" style="border-left-color:${grp.color};" data-asset-group="${esc(grp.id)}" data-toggle-asset-group="${esc(grp.id)}" aria-expanded="${isGrpOpen ? 'true' : 'false'}">
+            <span class="asset-group-title">
+              <span class="asset-group-dot" style="background:${grp.color};"></span>
+              <span>${esc(grp.label)}</span>
+              <span class="badge">${grp.count} 檔</span>
+              ${defCnt > 0 ? `<span class="badge badge-danger">🔴${defCnt}</span>` : ''}
+              ${reCnt > 0 ? `<span class="badge badge-brand">🔵${reCnt}</span>` : ''}
+            </span>
+            <span class="asset-group-right">
+              <span class="asset-group-meta">
+                <span>${grp.count > 0 ? `${fmtWan(grp.totalVal)} (${grp.weightPct.toFixed(1)}%)` : (grp.id === 'cashBond' && extraCash > 0 ? `現金 ${fmtWan(extraCash)}` : '0 檔')}</span>
+                ${grp.totalCost > 0 ? `<span class="${pnlCls}">${grp.roiPct >= 0 ? '+' : ''}${grp.roiPct.toFixed(1)}%</span>` : ''}
+              </span>
+              <span class="asset-group-chevron" aria-hidden="true">▾</span>
+            </span>
+          </button>
+          ${cardsHtml}
+        </div>`;
+      }).join('')}
     </div>`;
 
     return kpis + desktopTable + mobileCards;
