@@ -962,14 +962,14 @@ test('buildAiPortfolioBrief outputs complete 5-bucket & holding summary while st
   assert.equal(brief.includes('私密銀行房貸'), false);
 });
 
-test('groupStocksByAssetBucket groups holdings in canonical 5-bucket order and sorts each group by market value desc', () => {
+test('groupStocksByAssetBucket groups holdings in canonical 5-bucket order, computes PnL/ROI, and supports includeEmpty', () => {
   const stocks = [
-    { id: 'g1', code: '0052', name: '富邦科技', type: 'ETF', category: '科技', price: 50, shares: 2000 }, // 100k growth
-    { id: 'c1', code: '00687B', name: '國泰20年美債', type: 'ETF', category: '美債', price: 30, shares: 1000 }, // 30k cashBond
-    { id: 'g2', code: '2330', name: '台積電', type: 'STOCK', category: '半導體', price: 1000, shares: 500 }, // 500k growth
-    { id: 'd1', code: '00878', name: '國泰永續高股息', type: 'ETF', category: '高息防禦', price: 25, shares: 4000 }, // 100k dividend
-    { id: 'l1', code: '00631L', name: '元大台灣50正2', type: 'ETF', category: '槓桿', price: 200, shares: 1000 }, // 200k leverage
-    { id: 'm1', code: '0050', name: '元大台灣50', type: 'ETF', category: '大盤市值', price: 100, shares: 700 }, // 70k market
+    { id: 'g1', code: '0052', name: '富邦科技', type: 'ETF', category: '科技', price: 50, avgCost: 40, shares: 2000 }, // 100k val, 80k cost -> growth
+    { id: 'c1', code: '00687B', name: '國泰20年美債', type: 'ETF', category: '美債', price: 30, avgCost: 30, shares: 1000 }, // 30k -> cashBond
+    { id: 'g2', code: '2330', name: '台積電', type: 'STOCK', category: '半導體', price: 1000, avgCost: 800, shares: 500 }, // 500k val, 400k cost -> growth
+    { id: 'd1', code: '00878', name: '國泰永續高股息', type: 'ETF', category: '高息防禦', price: 25, avgCost: 25, shares: 4000 }, // 100k -> dividend
+    { id: 'l1', code: '00631L', name: '元大台灣50正2', type: 'ETF', category: '槓桿', price: 200, avgCost: 160, shares: 1000 }, // 200k -> leverage
+    { id: 'm1', code: '0050', name: '元大台灣50', type: 'ETF', category: '大盤市值', price: 100, avgCost: 80, shares: 700 }, // 70k -> market
   ];
   const groups = E.groupStocksByAssetBucket(stocks);
   assert.deepEqual(groups.map(g => g.id), ['market', 'leverage', 'dividend', 'growth', 'cashBond']);
@@ -977,7 +977,18 @@ test('groupStocksByAssetBucket groups holdings in canonical 5-bucket order and s
   assert.equal(growthGrp.count, 2);
   assert.deepEqual(growthGrp.stocks.map(s => s.code), ['2330', '0052']); // 500k before 100k
   assert.equal(growthGrp.totalVal, 600000);
+  assert.equal(growthGrp.totalCost, 480000);
+  assert.equal(growthGrp.totalPnl, 120000);
+  assert.equal(growthGrp.roiPct, 25);
   assert.equal(growthGrp.weightPct, 60);
+
+  // includeEmpty: true always returns all 5 canonical asset groups even when some have 0 stocks
+  const partial = E.groupStocksByAssetBucket([stocks[5]], { includeEmpty: true });
+  assert.equal(partial.length, 5);
+  assert.deepEqual(partial.map(g => g.id), ['market', 'leverage', 'dividend', 'growth', 'cashBond']);
+  assert.equal(partial.find(g => g.id === 'market').count, 1);
+  assert.equal(partial.find(g => g.id === 'leverage').count, 0);
+  assert.equal(partial.find(g => g.id === 'cashBond').totalVal, 0);
 });
 
 test('buildSyncPayload, encodeSyncCode, and decodeSyncCode round-trip full state via code & #sync= URL while stripping device secrets', async () => {
